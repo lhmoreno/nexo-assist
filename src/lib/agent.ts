@@ -89,18 +89,16 @@ export function articleCondition(a: Article): { os?: string[] } {
 }
 /** Cache por turno: a mesma consulta nunca roda duas vezes na mesma resposta. */
 export class TurnCache {
-  private kb = new Map<string, Promise<Article[]>>();
+  private kb: Promise<Article[]> | null = null;
   private tickets: ReturnType<typeof ticketService.list> | null = null;
   readonly used: string[] = [];
+  /** A central de ajuda é consultada uma única vez por resposta, não importa quem peça. */
   knowledge(query: string) {
-    const key = normalize(query);
-    let hit = this.kb.get(key);
-    if (!hit) {
+    if (!this.kb) {
       this.used.push("searchKnowledge");
-      hit = searchKnowledge(query);
-      this.kb.set(key, hit);
+      this.kb = searchKnowledge(query);
     }
-    return hit;
+    return this.kb;
   }
   list(ownerId: string) {
     if (!this.tickets) {

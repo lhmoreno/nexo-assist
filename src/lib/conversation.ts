@@ -382,7 +382,6 @@ async function emitOut(
     started,
   );
 }
-const NONE = { tools: [] as string[] };
 
 /** Mostra um chamado do próprio funcionário (seleção, ou número digitado). */
 function showTicket(t: Ticket, facts: Facts): Out {
@@ -598,7 +597,7 @@ async function createFlow(
     return {
       ...base,
       intent: "clarify",
-      body: `${note ? note + " " : ""}Antes de montar o chamado: ${lower(q.text)}`,
+      body: `${note ? note + "\n\n" : ""}Antes de montar o chamado: ${lower(q.text)}`,
       quick: q.options,
       pending: {
         kind: q.kind,
