@@ -760,7 +760,7 @@ const base: Scenario[] = [
           article: null,
           type: "INC",
           category: ["Outros", "Hardware"],
-          priority: "Média",
+
           next: ["draft", "ask:os"],
         },
       },

@@ -910,7 +910,7 @@ async function knowledgeFlow(
         body: `Para o artigo "${art.title}" eu preciso saber: qual sistema operacional você usa? A orientação muda conforme a versão.`,
         quick: ["Windows 10", "Windows 11", "Não sei"],
         pending: { kind: "os", flow: "knowledge", articleId: art.id },
-        facts,
+        facts: { ...facts, articleId: art.id },
         results,
         extra: check,
         rules: [`Artigo vale só para ${cond.os.join(", ")}`],
@@ -942,7 +942,7 @@ async function knowledgeFlow(
     quick: cond.request
       ? ["Abrir chamado", "Isso resolveu"]
       : ["Isso resolveu", "Não resolveu, abrir chamado"],
-    facts,
+    facts: { ...facts, articleId: art.id },
     results,
     extra: check,
     rules: ["Resposta baseada na central de ajuda"],
@@ -1638,6 +1638,8 @@ async function textTurn(
   const meta = { mode, llm };
   const wasFreeAnswer = pending && pending.kind !== "addinfo";
   let intent = d.intent;
+  // Correção de SO depois de um artigo: o artigo já aceito continua valendo (ou deixa de valer pela condição).
+  let reuseArticle: string | null = null;
   if (
     pending &&
     pending.kind !== "addinfo" &&
@@ -1652,8 +1654,10 @@ async function textTurn(
     prev.os &&
     d.os !== prev.os &&
     ["create", "knowledge", "unclear"].includes(intent)
-  )
+  ) {
     intent = "knowledge";
+    reuseArticle = prev.articleId;
+  }
   if (
     (pt.intent === "knowledge" || pt.intent === "clarify") &&
     intent === "unclear" &&
@@ -1779,7 +1783,10 @@ async function textTurn(
     );
   if (intent === "knowledge")
     return finish(
-      { ...(await knowledgeFlow(turn, facts, dec)), confidence: d.confidence },
+      {
+        ...(await knowledgeFlow(turn, facts, dec, reuseArticle ?? undefined)),
+        confidence: d.confidence,
+      },
       meta,
     );
   return finish(

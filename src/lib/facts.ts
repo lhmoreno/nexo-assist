@@ -25,6 +25,8 @@ export type Facts = {
   summary: string | null;
   /** Já verificamos, nesta conversa, se existe chamado sobre o mesmo assunto. */
   checked: boolean;
+  /** Artigo da central de ajuda aceito para este relato (reaproveitado nas correções). */
+  articleId: string | null;
 };
 export const emptyFacts = (): Facts => ({
   problem: null,
@@ -41,6 +43,7 @@ export const emptyFacts = (): Facts => ({
   ticketId: null,
   summary: null,
   checked: false,
+  articleId: null,
 });
 export function mergeFacts(prev: Facts, patch: Partial<Facts>): Facts {
   const out: Facts = { ...prev };
