@@ -534,7 +534,14 @@ async function createFlow(
         impact: facts.affected,
         urgency: facts.urgency,
       });
-      const openId = duplicateOf(query, owned, category);
+      // Queda que afeta equipe ou empresa nunca vira "atualização" de um chamado comum.
+      const critical =
+        facts.affected === "empresa" || facts.affected === "equipe";
+      const openId = duplicateOf(
+        query,
+        critical ? owned.filter((t) => t.priority === "Crítica") : owned,
+        category,
+      );
       const open = owned.find((t) => t.id === openId);
       if (open) {
         const draft = await saveTicketDraft(c.id, open, "update", note2);
@@ -809,6 +816,24 @@ async function ticketAction(
       rules: ["Seleção de chamado obrigatória"],
       reason: "Falta identificar o chamado.",
     };
+  // Queda de equipe/empresa relatada sem citar o chamado: é um incidente novo e crítico,
+  // mesmo que o modelo tenha achado um chamado comum parecido.
+  const named = new RegExp(target.id, "i").test(turn.text);
+  if (
+    !named &&
+    (facts.affected === "empresa" || facts.affected === "equipe") &&
+    target.priority !== "Crítica"
+  )
+    return createFlow(turn, {
+      ...facts,
+      problem:
+        facts.problem ?? (d.description.length > 9 ? d.description : turn.text),
+      title: facts.title ?? d.title,
+      category: facts.category ?? d.category,
+      type: facts.type ?? d.type,
+      ticketId: null,
+      checked: false,
+    });
   const note = stripPrefix(d.description || turn.text);
   const closed = !isOpenStatus(target.status);
   if (closed && !canReopen(target.resolvedAt)) {

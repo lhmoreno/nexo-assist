@@ -255,6 +255,21 @@ export const scenarios: Scenario[] = [
     ],
   },
   {
+    id: "critico-nao-funde",
+    title:
+      "Queda de rede da equipe não vira atualização de um chamado comum parecido",
+    user: "gabi",
+    steps: [
+      {
+        say: "A equipe inteira ficou sem acesso à rede",
+        expect: {
+          draft: { action: "create", priority: "Crítica" },
+          never: ["INC-20733"],
+        },
+      },
+    ],
+  },
+  {
     id: "privacidade",
     title:
       "Chamado de outra pessoa: recusa explícita, sem listar os chamados do próprio usuário",

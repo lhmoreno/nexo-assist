@@ -96,9 +96,14 @@ export const ticketService = {
           .where(eq(tickets.ownerId, input.ownerId));
         const same = existing.find((t) => t.idempotencyKey === input.key);
         if (same) return { ticket: same, duplicate: false };
+        // Impacto de equipe/empresa só se funde com outro chamado crítico.
+        const widespread =
+          input.impact === "equipe" || input.impact === "empresa";
         const duplicate = duplicateOf(
           input.title + " " + input.description,
-          existing,
+          widespread
+            ? existing.filter((t) => t.priority === "Crítica")
+            : existing,
           input.category,
         );
         if (duplicate) {
