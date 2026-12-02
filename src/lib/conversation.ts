@@ -689,6 +689,7 @@ async function createFlow(
       },
       facts,
       confidence: 1,
+      cls: { type, category },
       rules: ["Pergunta de esclarecimento antes do rascunho"],
       reason: `Falta informar: ${{ os: "sistema operacional", affected: "quem é afetado", urgency: "urgência", tried: "o que já foi tentado" }[q.kind]}.`,
     };

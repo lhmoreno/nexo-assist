@@ -115,7 +115,11 @@ export function normalize(s: string): string {
     .sort()
     .join(" ");
 }
+// "acesso" aparece em metade dos relatos e não diz qual é o problema: não casa duplicidade sozinho.
 const generic = new Set([
+  "acesso",
+  "acessar",
+  "acesse",
   "nao",
   "esta",
   "estao",
@@ -153,7 +157,7 @@ const generic = new Set([
   "nas",
 ]);
 const synonyms: [RegExp, string][] = [
-  [/^conex\w*|^conect\w*|^acess\w*|^logar$|^login$/, "conect"],
+  [/^conex\w*|^conect\w*|^logar$|^login$/, "conect"],
   [/^lentid\w*|^lent\w*|^devagar$|^trav\w*|^congel\w*/, "lento"],
   [/^wifi$|^wireless$|^internet$/, "rede"],
   [/^e?mail$|^outlook$|^correio$/, "email"],

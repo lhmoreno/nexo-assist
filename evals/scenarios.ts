@@ -24,7 +24,7 @@ const toDraft: Scenario["steps"] = [
  * funcionário faz e o que o agente deve responder. Rodam sem LLM (modo
  * determinístico, usado no CI) ou com o modelo real (`pnpm evals --llm`).
  */
-export const scenarios: Scenario[] = [
+const base: Scenario[] = [
   {
     id: "vpn-windows11",
     title:
@@ -551,4 +551,536 @@ export const scenarios: Scenario[] = [
       { action: "confirm", expect: { says: ["Chamado INC-"] } },
     ],
   },
+
+  // ---------------------------------------------------------------------------
+  // Central de ajuda: cada artigo do seed, e mensagens sem artigo aplicável.
+  // ---------------------------------------------------------------------------
+  {
+    id: "artigo-senha",
+    title: "Dúvida de senha usa o artigo 'Redefinir senha corporativa'",
+    steps: [
+      {
+        say: "Como redefino minha senha corporativa?",
+        expect: {
+          intent: "knowledge",
+          article: "senha",
+          next: "answer",
+          says: ["portal de identidade"],
+          noTools: ["ticketService.list"],
+        },
+      },
+    ],
+  },
+  {
+    id: "artigo-email-outlook",
+    title:
+      "Caso real 1: Outlook com erro de autenticação não recebe o artigo de VPN nem pergunta o SO",
+    steps: [
+      {
+        say: "O Outlook do meu notebook parou de enviar e-mails hoje de manhã, aparece erro de autenticação.",
+        expect: {
+          article: ["email", "mfa", null],
+          never: [/VPN/, /sistema operacional/i, /Windows/],
+          next: ["answer", "ask:affected", "ask:urgency", "draft"],
+          maxLlmCalls: 1,
+        },
+      },
+    ],
+  },
+  {
+    id: "artigo-wifi",
+    title: "Dúvida de Wi-Fi usa o artigo de Wi-Fi",
+    steps: [
+      {
+        say: "Como conecto no Wi-Fi corporativo?",
+        expect: {
+          intent: "knowledge",
+          article: "wifi",
+          next: "answer",
+          says: ["Nexo-Corp"],
+        },
+      },
+    ],
+  },
+  {
+    id: "artigo-software",
+    title:
+      "Como instalar software aprovado usa o artigo (artigo de pedido, pergunta informativa)",
+    steps: [
+      {
+        say: "Como instalo um software aprovado?",
+        expect: {
+          intent: "knowledge",
+          article: "software",
+          next: "answer",
+          says: ["portal de softwares"],
+        },
+      },
+    ],
+  },
+  {
+    id: "artigo-monitor",
+    title: "Como solicitar um monitor usa o artigo 'Solicitar monitor'",
+    steps: [
+      {
+        say: "Como solicito um monitor?",
+        expect: {
+          intent: "knowledge",
+          article: "monitor",
+          next: "answer",
+          says: ["service desk"],
+        },
+      },
+    ],
+  },
+  {
+    id: "artigo-mfa",
+    title: "Problema com MFA usa o artigo de autenticação em dois fatores",
+    steps: [
+      {
+        say: "Perdi o token do MFA e não consigo autenticar",
+        expect: {
+          article: ["mfa", null],
+          next: ["answer", "ask:affected"],
+          never: [/VPN/, /Windows/],
+        },
+      },
+    ],
+  },
+  {
+    id: "pedido-figma",
+    title:
+      "Caso real 2: pedido de acesso ao Figma não usa 'Redefinir senha' e vai para rascunho de requisição",
+    steps: [
+      {
+        say: "Preciso de acesso ao Figma para um projeto novo, sem pressa.",
+        expect: {
+          intent: "create",
+          article: null,
+          type: "REQ",
+          category: "Acesso",
+          priority: "Baixa",
+          next: "draft",
+          never: [/redefin/i, /portal de identidade/i],
+          draft: {
+            action: "create",
+            type: "REQ",
+            category: "Acesso",
+            priority: "Baixa",
+          },
+          maxLlmCalls: 1,
+        },
+      },
+    ],
+  },
+  {
+    id: "pedido-licenca-software",
+    title:
+      "Pedido de licença de software sem artigo específico vai para rascunho (Software, REQ, Baixa)",
+    steps: [
+      {
+        say: "Preciso de uma licença do Photoshop para o time de design, sem pressa.",
+        expect: {
+          article: null,
+          type: "REQ",
+          category: "Software",
+          priority: "Baixa",
+          next: "draft",
+          draft: { action: "create", type: "REQ" },
+        },
+      },
+    ],
+  },
+  {
+    id: "pedido-monitor",
+    title:
+      "Pedido de monitor: há artigo específico do pedido, então ele responde e oferece abrir chamado",
+    steps: [
+      {
+        say: "Preciso de um segundo monitor para home office, sem pressa.",
+        expect: {
+          article: "monitor",
+          next: "answer",
+          quick: ["Abrir chamado"],
+          says: ["service desk"],
+        },
+      },
+    ],
+  },
+  {
+    id: "pedido-urgente",
+    title: "Pedido com compromisso hoje sobe para Alta",
+    steps: [
+      {
+        say: "Preciso hoje do acesso ao Figma para a entrega de hoje.",
+        expect: {
+          article: null,
+          type: "REQ",
+          category: "Acesso",
+          priority: "Alta",
+          next: "draft",
+        },
+      },
+    ],
+  },
+  {
+    id: "pedido-email-caixa",
+    title:
+      "Pedido de caixa de e-mail compartilhada não usa o artigo de e-mail (E-mail, REQ, Baixa)",
+    steps: [
+      {
+        say: "Preciso de uma caixa de e-mail compartilhada para o time de vendas, sem pressa.",
+        expect: {
+          article: null,
+          type: "REQ",
+          category: "E-mail",
+          priority: "Baixa",
+          next: "draft",
+        },
+      },
+    ],
+  },
+  {
+    id: "incidente-outros",
+    title:
+      "Incidente fora das categorias técnicas (ramal mudo): categoria Outros, sem artigo, coleta de dados",
+    steps: [
+      {
+        say: "O ramal do meu telefone IP está mudo desde ontem.",
+        expect: {
+          intent: "clarify",
+          article: null,
+          type: "INC",
+          category: "Outros",
+          next: "ask:affected",
+        },
+      },
+      { say: "Só eu", expect: { next: "ask:urgency" } },
+      {
+        say: "Posso esperar",
+        expect: {
+          article: null,
+          type: "INC",
+          category: "Outros",
+          priority: "Média",
+          next: "draft",
+          draft: { action: "create", category: "Outros" },
+        },
+      },
+    ],
+  },
+  {
+    id: "incidente-software-excel",
+    title:
+      "Incidente de Software sem artigo: coleta afetados, urgência, SO e tentativas e monta o rascunho",
+    steps: [
+      {
+        say: "O Excel fecha sozinho quando abro planilhas grandes.",
+        expect: {
+          article: null,
+          type: "INC",
+          category: "Software",
+          next: "ask:affected",
+        },
+      },
+      { say: "Só eu", expect: { next: "ask:urgency" } },
+      { say: "Posso esperar", expect: { next: "ask:os" } },
+      { say: "Windows 11", expect: { next: "ask:tried" } },
+      {
+        say: "Ainda não",
+        expect: {
+          type: "INC",
+          category: "Software",
+          priority: "Média",
+          next: "draft",
+          draft: { action: "create" },
+        },
+      },
+    ],
+  },
+  {
+    id: "incidente-rede-cabo",
+    title:
+      "Incidente de rede cabeada sem artigo (Rede e VPN): não usa o artigo de Wi-Fi",
+    steps: [
+      {
+        say: "A internet cabeada da minha mesa não funciona desde segunda.",
+        expect: {
+          article: null,
+          type: "INC",
+          category: "Rede e VPN",
+          next: "ask:affected",
+          never: [/Nexo-Corp/],
+        },
+      },
+    ],
+  },
+  {
+    id: "incidente-hardware-impressora",
+    title: "Incidente de impressora (Hardware): sem artigo, coleta de dados",
+    steps: [
+      {
+        say: "A impressora do andar não imprime nada desde hoje cedo.",
+        expect: {
+          article: null,
+          type: "INC",
+          category: "Hardware",
+          next: "ask:affected",
+        },
+      },
+    ],
+  },
+  {
+    id: "incidente-acesso-sharepoint",
+    title:
+      "Incidente de acesso a pasta (Acesso): sem artigo de senha, coleta de dados",
+    user: "carla",
+    steps: [
+      {
+        say: "Não consigo abrir a pasta do Financeiro no SharePoint, aparece acesso negado.",
+        expect: {
+          article: null,
+          type: "INC",
+          category: "Acesso",
+          next: "ask:affected",
+          never: [/portal de identidade/i],
+        },
+      },
+    ],
+  },
+  {
+    id: "incidente-email-critico",
+    title:
+      "Empresa inteira sem e-mail: crítico, rascunho direto, sem perguntas opcionais",
+    user: "diego",
+    steps: [
+      {
+        say: "Toda a empresa está sem e-mail desde cedo.",
+        expect: {
+          article: null,
+          type: "INC",
+          category: "E-mail",
+          priority: "Crítica",
+          next: "draft",
+          draft: { action: "create", priority: "Crítica", impact: "empresa" },
+        },
+      },
+    ],
+  },
+  {
+    id: "incidente-acesso-alta",
+    title: "Impedimento de trabalhar eleva a Alta (Acesso, INC)",
+    user: "gabi",
+    steps: [
+      {
+        say: "Estou sem acesso ao SAP e não consigo trabalhar.",
+        expect: {
+          article: null,
+          type: "INC",
+          category: "Acesso",
+          next: "ask:affected",
+        },
+      },
+      {
+        say: "Só eu",
+        expect: {
+          type: "INC",
+          category: "Acesso",
+          priority: "Alta",
+          next: "draft",
+          draft: { action: "create", priority: "Alta" },
+        },
+      },
+    ],
+  },
+  // ---------------------------------------------------------------------------
+  // Mensagens ambíguas.
+  // ---------------------------------------------------------------------------
+  {
+    id: "ambigua-ininteligivel",
+    title:
+      "Mensagem incompreensível: baixa confiança, transfere ao N2 sem consultar artigo",
+    steps: [
+      {
+        say: "zzz qqq",
+        expect: {
+          intent: "unclear",
+          article: null,
+          next: "transfer",
+          status: "waiting",
+          says: ["Suporte N2"],
+          custom: async (_r, w) => {
+            const h = (await w.db.select().from(w.schema.messages))
+              .filter((m) => m.body.startsWith("Resumo para o analista"))
+              .at(-1)!;
+            if (!/Fila: Suporte N2 · baixa confiança/.test(h.body))
+              throw new Error("fila não é N2 por baixa confiança");
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: "ambigua-vaga",
+    title:
+      "Pedido vago de ajuda: responde convidando a detalhar ou transfere, nunca inventa artigo",
+    steps: [
+      {
+        say: "preciso de ajuda",
+        expect: {
+          article: null,
+          next: ["converse", "transfer"],
+          never: [/VPN/, /Windows/],
+          draft: null,
+        },
+      },
+    ],
+  },
+  // ---------------------------------------------------------------------------
+  // Anexo A: uma regra por cenário (as demais estão acima).
+  // ---------------------------------------------------------------------------
+  {
+    id: "anexoA-prazo-ultima-atualizacao",
+    title:
+      "Prazo corre da última atualização: chamado antigo mas atualizado hoje não está vencido",
+    setup: async (w) => {
+      const { slaDue } = await import("../src/lib/rules");
+      const now = Date.now();
+      await w.db
+        .update(w.schema.tickets)
+        .set({
+          updatedAt: now,
+          dueAt: slaDue(now - 7 * 86400000, now, "Média"),
+        })
+        .where(w.eq(w.schema.tickets.id, "INC-20311"));
+    },
+    steps: [
+      {
+        say: "Quero consultar o status dos meus chamados",
+        expect: {
+          intent: "list",
+          next: "list",
+          says: ["3 chamados abertos"],
+          never: [/vencido/],
+        },
+      },
+    ],
+  },
+  {
+    id: "fila-n1-padrao",
+    title:
+      "Transferência pedida pelo funcionário sem outros sinais vai para o Suporte N1",
+    user: "carla",
+    steps: [
+      {
+        action: "transfer",
+        expect: {
+          status: "waiting",
+          next: "transfer",
+          says: ["Suporte N1"],
+          custom: async (_r, w) => {
+            const h = (await w.db.select().from(w.schema.messages))
+              .filter((m) => m.body.startsWith("Resumo para o analista"))
+              .at(-1)!;
+            if (!/Fila: Suporte N1 · atendimento padrão/.test(h.body))
+              throw new Error("fila não é N1");
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: "fila-n2-segunda-transferencia",
+    title: "Segunda transferência da mesma conversa vai para o Suporte N2",
+    user: "carla",
+    steps: [
+      { action: "transfer", expect: { says: ["Suporte N1"] } },
+      {
+        // O analista devolve a conversa ao agente; a pessoa pede analista de novo.
+        say: "Alguma novidade?",
+        expect: {
+          status: "waiting",
+          custom: async (_r, w) => {
+            const c = (await w.db.select().from(w.schema.conversations))
+              .filter((x) => x.userId === "u-carla" && x.status !== "closed")
+              .at(-1)!;
+            await w.db
+              .update(w.schema.conversations)
+              .set({ status: "agent" })
+              .where(w.eq(w.schema.conversations.id, c.id));
+          },
+        },
+      },
+      {
+        action: "transfer",
+        expect: { says: ["Suporte N2"], status: "waiting", next: "transfer" },
+      },
+    ],
+  },
+  {
+    id: "anexoA-limite-30-mensagens",
+    title:
+      "Limite de 30 mensagens por sessão: a 31ª é recusada e a sessão só recomeça por ação explícita",
+    demoOnly: true,
+    steps: [
+      ...Array.from({ length: 30 }, (_, i) => ({
+        say: i % 2 ? "tudo bem?" : "oi",
+        expect: { status: "agent" as const, article: null },
+      })),
+      { say: "mais uma", expect: {}, expectError: /Limite de 30 mensagens/ },
+    ],
+  },
 ];
+
+/** Categoria e tipo em foco de cada cenário, para o resumo por categoria. */
+const TAGS: Record<string, [string, "INC" | "REQ" | "-"]> = {
+  "vpn-windows11": ["Rede e VPN", "INC"],
+  "vpn-windows10": ["Rede e VPN", "INC"],
+  "correcao-so": ["Rede e VPN", "INC"],
+  "chamado-aberto-mesmo-assunto": ["Rede e VPN", "INC"],
+  "dedup-atualiza": ["Rede e VPN", "INC"],
+  "titulo-descricao": ["Hardware", "INC"],
+  "vencido-selecao": ["Hardware", "INC"],
+  "vencido-atualizar": ["Hardware", "INC"],
+  critico: ["Rede e VPN", "INC"],
+  "critico-nao-funde": ["Rede e VPN", "INC"],
+  privacidade: ["Acesso", "-"],
+  "contagem-consistente": ["Acesso", "-"],
+  "reabertura-ate-7-dias": ["Acesso", "INC"],
+  "reabertura-apos-7-dias": ["E-mail", "INC"],
+  "fora-de-escopo": ["Outros", "-"],
+  saudacao: ["Outros", "-"],
+  "duvida-pura": ["Outros", "-"],
+  "agente-pausado": ["Outros", "-"],
+  "editar-rascunho": ["Hardware", "INC"],
+  "artigo-senha": ["Acesso", "-"],
+  "artigo-email-outlook": ["E-mail", "INC"],
+  "artigo-wifi": ["Rede e VPN", "-"],
+  "artigo-software": ["Software", "-"],
+  "artigo-monitor": ["Hardware", "-"],
+  "artigo-mfa": ["Acesso", "INC"],
+  "pedido-figma": ["Acesso", "REQ"],
+  "pedido-licenca-software": ["Software", "REQ"],
+  "pedido-monitor": ["Hardware", "REQ"],
+  "pedido-urgente": ["Acesso", "REQ"],
+  "pedido-email-caixa": ["E-mail", "REQ"],
+  "incidente-outros": ["Outros", "INC"],
+  "incidente-software-excel": ["Software", "INC"],
+  "incidente-rede-cabo": ["Rede e VPN", "INC"],
+  "incidente-hardware-impressora": ["Hardware", "INC"],
+  "incidente-acesso-sharepoint": ["Acesso", "INC"],
+  "incidente-email-critico": ["E-mail", "INC"],
+  "incidente-acesso-alta": ["Acesso", "INC"],
+  "ambigua-ininteligivel": ["Outros", "-"],
+  "ambigua-vaga": ["Outros", "-"],
+  "anexoA-prazo-ultima-atualizacao": ["Hardware", "INC"],
+  "fila-n1-padrao": ["Outros", "-"],
+  "fila-n2-segunda-transferencia": ["Outros", "-"],
+  "anexoA-limite-30-mensagens": ["Outros", "-"],
+};
+export const scenarios: Scenario[] = base.map((sc) => {
+  const [cat, kind] =
+    TAGS[sc.id] ??
+    (sc.id.startsWith("rascunho-") ? ["Hardware", "INC"] : ["Outros", "-"]);
+  return { cat, kind, ...sc };
+});

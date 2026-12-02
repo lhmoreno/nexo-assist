@@ -12,6 +12,13 @@ export type Matcher =
   string | number | boolean | RegExp | ((v: unknown) => boolean);
 export type Check = {
   intent?: string;
+  /** Artigo da central de ajuda usado (id), "null" para nenhum, ou uma lista de aceitáveis. */
+  article?: string | null | (string | null)[];
+  type?: "INC" | "REQ";
+  category?: string;
+  priority?: string;
+  /** Próxima ação registrada no trace (ex.: "draft", "ask:affected", "transfer", "answer"). */
+  next?: string | string[];
   /** Todos devem aparecer no texto da resposta. */
   says?: (string | RegExp)[];
   /** Nenhum pode aparecer. */
@@ -37,8 +44,13 @@ export const stats = {
   input: 0,
   output: 0,
   ms: 0,
+  /** Latência por resposta (ms): todas e só as que chamaram o modelo. */
+  all: [] as number[],
+  llm: [] as number[],
 };
 export type Step = {
+  /** O envio deve falhar com esta mensagem (ex.: limite de 30 mensagens). */
+  expectError?: RegExp;
   say?: string;
   action?: "confirm" | "cancel" | "edit" | "transfer" | { select: string };
   expect: Check;
@@ -46,6 +58,11 @@ export type Step = {
 export type Scenario = {
   id: string;
   title: string;
+  /** Categoria e tipo do chamado em foco, para o resumo por categoria. */
+  cat?: string;
+  kind?: "INC" | "REQ" | "-";
+  /** Só no modo determinístico (ex.: 30 chamadas ao modelo não valem o custo). */
+  demoOnly?: boolean;
   /** Usuário do seed (padrão: Ana). */
   user?: string;
   /** Roda só com LLM real (a classificação do modo demo não cobre o caso). */
@@ -150,7 +167,12 @@ export async function runScenario(
             : { action: step.action! },
       );
     } catch (e) {
+      if (step.expectError?.test((e as Error).message)) continue;
       fails.push(`${label}: erro inesperado: ${(e as Error).message}`);
+      return fails;
+    }
+    if (step.expectError) {
+      fails.push(`${label}: devia falhar com ${step.expectError}`);
       return fails;
     }
     const last = state.messages.at(-1)!;
@@ -164,6 +186,8 @@ export async function runScenario(
     };
     stats.turns++;
     stats.ms += trace.executionMs ?? 0;
+    stats.all.push(trace.executionMs ?? 0);
+    if (trace.llm) stats.llm.push(trace.executionMs ?? 0);
     if (trace.llm) {
       stats.llmTurns++;
       stats.calls += trace.llm.calls;
@@ -176,6 +200,28 @@ export async function runScenario(
       fails.push(
         `${label}: ${m}\n      resposta: ${JSON.stringify(reply.body).slice(0, 220)}`,
       );
+    const art = trace.articleId ?? null;
+    if (e.article !== undefined) {
+      const ok = Array.isArray(e.article)
+        ? e.article.includes(art)
+        : e.article === art;
+      if (!ok) bad(`artigo ${art}, esperava ${JSON.stringify(e.article)}`);
+    }
+    const kind = trace.type ?? reply.draft?.type;
+    if (e.type && kind !== e.type) bad(`tipo ${kind}, esperava ${e.type}`);
+    const cat = trace.category ?? reply.draft?.category;
+    if (e.category && cat !== e.category)
+      bad(`categoria ${cat}, esperava ${e.category}`);
+    const prio = trace.priority ?? reply.draft?.priority;
+    if (e.priority && prio !== e.priority)
+      bad(`prioridade ${prio}, esperava ${e.priority}`);
+    if (e.next) {
+      const okNext = Array.isArray(e.next)
+        ? e.next.includes(trace.next)
+        : e.next === trace.next;
+      if (!okNext)
+        bad(`próxima ação ${trace.next}, esperava ${JSON.stringify(e.next)}`);
+    }
     if (e.intent && trace.intent !== e.intent)
       bad(`intenção ${trace.intent}, esperava ${e.intent}`);
     for (const p of e.says ?? []) if (!has(reply.body, p)) bad(`faltou «${p}»`);

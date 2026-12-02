@@ -226,7 +226,7 @@ const followUp =
 const CORRECTION =
   /\b(equipe|empresa|titulo|urgente|urgencia|hoje|amanha|reuniao|entrega|windows|macos|muda\w*|troca\w*|altera\w*|corrig\w*|na verdade|prioridade|categoria|desde|tentei|reinstal\w*|reinici\w*|posso esperar|so eu|apenas eu|nao consigo trabalhar|descricao)\b/;
 const PROBLEM =
-  /\b(nao (conecta|abre|funciona|consigo|sincroniza|carrega|liga)|erro|falha|problema|trav\w*|lent[oa]|pisca\w*|piscando|sem acesso|bloquead\w*|parou|caiu|quebr\w*|sumiu)\b/;
+  /\b(nao (conecta|abre|funciona|consigo|sincroniza|carrega|liga|toca|recebe|envia|imprime|reconhece|entrega)|erro|falha|falhando|problema|trav\w*|lent[oa]|pisca\w*|piscando|sem (acesso|e-?mail|internet|rede|sistema|energia|imagem)|bloquead\w*|parou|caiu|caindo|quebr\w*|sumiu|mudo|fecha\w*|congel\w*|desconect\w+|fora do ar)\b/;
 export function osFrom(text: string): string | null {
   const m = text.match(
     /windows\s*(10|11)|\bwin\s*(10|11)\b|macos|mac os|linux|ubuntu|android|\bios\b/i,
@@ -278,7 +278,7 @@ export async function demoDecision(
   // Pedido de algo novo (acesso, licença, equipamento, software): tipo REQ.
   const isRequest =
     !reports &&
-    /\b(preciso d[eoa]s?|precisamos d[eoa]s?|quero|queremos|solicit\w+|gostaria de|pedir|pedido|liberar)\b.*\b(acesso|licenca|conta|monitor|mouse|teclado|headset|adaptador|software|programa|aplicativo|figma|ferramenta|caixa|notebook novo|equipamento|usb)/.test(
+    /\b(preciso|precisamos|quero|queremos|solicit\w+|gostaria de|pedir|pedido|liberar)\b.*\b(acesso|licenca|conta|monitor|mouse|teclado|headset|adaptador|software|programa|aplicativo|figma|ferramenta|caixa|notebook novo|equipamento|usb)/.test(
       raw,
     );
   // Artigo da central de ajuda só se tratar do assunto (limiar + tipo da mensagem).
