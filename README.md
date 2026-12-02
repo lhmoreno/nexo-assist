@@ -129,7 +129,7 @@ Padrão `openai/gpt-6-luna`, configurável por `MASTRA_MODEL`. Escolhi um modelo
 
 Uso consciente: no máximo **uma chamada ao modelo por mensagem de texto** (1,3 em média, contando a etapa de estruturação), contexto limitado a 8 mensagens, nenhuma chamada em confirmações, edições, seleções, transferências explícitas, respostas às opções rápidas e pedidos de dados de outra pessoa; central de ajuda e chamados consultados no máximo uma vez por resposta, e só quando a mensagem pede; limite de 30 mensagens por sessão.
 
-Custo medido nos evals com o modelo real (38 respostas em 19 conversas): 18 usaram o modelo, com cerca de 1.700 tokens de entrada e 340 de saída cada (US$ 0,00034), ou **US$ 0,00016 por resposta em média**. Uma conversa típica de 7 respostas custa perto de US$ 0,001; a latência média foi de 1,8 s por resposta.
+Custo medido nos evals com o modelo real (38 respostas em 19 conversas): 18 usaram o modelo, com cerca de 1.700 tokens de entrada e 340 de saída cada (US$ 0,00034), ou **US$ 0,00016 por resposta em média**. Uma conversa típica de 7 respostas custa perto de US$ 0,001; a latência média foi de 1,6 s por resposta.
 
 ## Principais trade-offs
 
