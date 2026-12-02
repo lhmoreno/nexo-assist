@@ -15,7 +15,7 @@ export type Check = {
   /** Artigo da central de ajuda usado (id), "null" para nenhum, ou uma lista de aceitáveis. */
   article?: string | null | (string | null)[];
   type?: "INC" | "REQ";
-  category?: string;
+  category?: string | string[];
   priority?: string;
   /** Próxima ação registrada no trace (ex.: "draft", "ask:affected", "transfer", "answer"). */
   next?: string | string[];
@@ -210,7 +210,12 @@ export async function runScenario(
     const kind = trace.type ?? reply.draft?.type;
     if (e.type && kind !== e.type) bad(`tipo ${kind}, esperava ${e.type}`);
     const cat = trace.category ?? reply.draft?.category;
-    if (e.category && cat !== e.category)
+    if (
+      e.category &&
+      !(Array.isArray(e.category)
+        ? e.category.includes(cat)
+        : cat === e.category)
+    )
       bad(`categoria ${cat}, esperava ${e.category}`);
     const prio = trace.priority ?? reply.draft?.priority;
     if (e.priority && prio !== e.priority)

@@ -612,7 +612,8 @@ async function createFlow(
       });
       // Queda que afeta equipe ou empresa nunca vira "atualização" de um chamado comum.
       const critical =
-        facts.affected === "empresa" || facts.affected === "equipe";
+        facts.type !== "REQ" &&
+        (facts.affected === "empresa" || facts.affected === "equipe");
       const openId = duplicateOf(
         query,
         critical ? owned.filter((t) => t.priority === "Crítica") : owned,
@@ -674,7 +675,9 @@ async function createFlow(
       }
     }
   }
-  const critical = facts.affected === "empresa" || facts.affected === "equipe";
+  const critical =
+    facts.type !== "REQ" &&
+    (facts.affected === "empresa" || facts.affected === "equipe");
   const q = turn.rounds < 6 ? nextQuestion(facts) : null;
   if (q)
     return {
@@ -977,6 +980,7 @@ async function ticketAction(
   const named = new RegExp(target.id, "i").test(turn.text);
   if (
     !named &&
+    facts.type !== "REQ" &&
     (facts.affected === "empresa" || facts.affected === "equipe") &&
     target.priority !== "Crítica"
   )

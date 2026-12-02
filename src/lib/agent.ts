@@ -158,7 +158,7 @@ Campos:
 - title: curto e objetivo, até 60 caracteres, no formato "Problema — detalhe" (ex.: "VPN não conecta no notebook — erro 809"; pedido: "Acesso ao Figma — projeto novo"). Nunca copie a frase do usuário nem use prefixos como "Abrir chamado".
 - description: o problema em 1 ou 2 frases objetivas, reescritas (não a mensagem crua).
 - since: desde quando acontece ("desde ontem"), senão null. tried: o que a pessoa já tentou. os: sistema operacional informado, senão null. deadline: compromisso ou prazo citado ("entrega hoje", "reunião às 15h"), senão null.
-- impact: SÓ o que a pessoa disse sobre quem é afetado (empresa, equipe, pessoa). Se não disse, null; não presuma. urgency: SÓ o que ela disse (imediata se não consegue trabalhar; hoje se há compromisso hoje; normal se pode esperar um pouco; baixa se disse "sem pressa"), senão null.
+- impact: SÓ o que a pessoa disse sobre quem é AFETADO pelo problema (empresa, equipe, pessoa). "Para o time de vendas" num pedido de licença ou de caixa de e-mail NÃO é impacto: equipe/empresa só quando o problema (queda, indisponibilidade) atinge várias pessoas. Se não disse, null; não presuma. urgency: SÓ o que ela disse (imediata se não consegue trabalhar; hoje se há compromisso hoje; normal se pode esperar um pouco; baixa se disse "sem pressa"), senão null.
 - topicChange: só importa quando há um rascunho em edição. true se a mensagem trata de OUTRO assunto; false se corrige ou complementa o rascunho (título, afetados, urgência, SO, prazo, descrição).
 - Perguntas de esclarecimento, prioridade e prazo NÃO são sua tarefa: o backend decide.`,
     tools: {},
@@ -190,7 +190,7 @@ export async function decide(
   const cands = (ctx.candidates ?? [])
     .map((c) => {
       const cond = articleCondition(c.article);
-      return `- ${c.article.id}: ${c.article.title}${cond.request ? " [pedido]" : ""}${cond.os ? ` [vale só para ${cond.os.join(", ")}]` : ""} — ${c.article.body.slice(0, 110)}`;
+      return `- ${c.article.id}: ${c.article.title}${cond.request ? " [pedido]" : ""}${cond.os ? ` [o backend confere o SO (${cond.os.join(", ")}); não use isso para recusar o artigo]` : ""} — ${c.article.body.slice(0, 110)}`;
     })
     .join("\n");
   const result = await makeAgent(ownerId).generate(

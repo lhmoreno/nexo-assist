@@ -6,11 +6,13 @@ export function priorityFor(
   urgency: Urgency,
   type: "INC" | "REQ",
 ): Priority {
-  if (impact === "empresa" || impact === "equipe") return "Crítica";
+  // Queda que atinge equipe ou empresa é crítica. Pedido "para o time" não é queda.
+  if (type === "INC" && (impact === "empresa" || impact === "equipe"))
+    return "Crítica";
   if (urgency === "imediata" || urgency === "hoje") return "Alta";
-  // Pedido sem urgência declarada é Baixa; incidente com alternativa é Média.
-  if (type === "REQ" && (urgency === "baixa" || urgency === "normal"))
-    return "Baixa";
+  // Pedido sem urgência declarada é Baixa (Média se atende várias pessoas); incidente com alternativa é Média.
+  if (type === "REQ")
+    return impact === "empresa" || impact === "equipe" ? "Média" : "Baixa";
   return "Média";
 }
 export function addBusinessHours(date: Date, hours: number): Date {

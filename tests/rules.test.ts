@@ -139,9 +139,14 @@ describe("Anexo A: prazos, vencimento e reabertura", () => {
       addBusinessHours(monday, 50).getTime(),
     );
   });
-  it("equipe ou empresa afetada é sempre crítico", () => {
-    expect(priorityFor("empresa", "baixa", "REQ")).toBe("Crítica");
+  it("equipe ou empresa afetada por um incidente é crítico; pedido 'para o time' não é queda", () => {
     expect(priorityFor("equipe", "normal", "INC")).toBe("Crítica");
+    expect(priorityFor("empresa", "baixa", "INC")).toBe("Crítica");
+    // Licença ou caixa de e-mail para o time: atende várias pessoas, mas não é uma queda.
+    expect(priorityFor("equipe", "baixa", "REQ")).toBe("Média");
+    expect(priorityFor("pessoa", "baixa", "REQ")).toBe("Baixa");
+    expect(priorityFor("pessoa", "normal", "REQ")).toBe("Baixa");
+    expect(priorityFor("pessoa", "hoje", "REQ")).toBe("Alta");
   });
   it("requisição aprovada conta como aberta, resolvido e fechado não", () => {
     expect(isOpenStatus("Aprovado")).toBe(true);

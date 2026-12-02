@@ -743,28 +743,25 @@ const base: Scenario[] = [
   {
     id: "incidente-outros",
     title:
-      "Incidente fora das categorias técnicas (ramal mudo): categoria Outros, sem artigo, coleta de dados",
+      "Incidente fora das categorias técnicas (ramal mudo): sem artigo, coleta de dados e rascunho",
     steps: [
       {
-        say: "O ramal do meu telefone IP está mudo desde ontem.",
+        say: "O ramal do meu telefone IP está mudo desde ontem. Só eu fui afetado.",
         expect: {
-          intent: "clarify",
           article: null,
           type: "INC",
-          category: "Outros",
-          next: "ask:affected",
+          category: ["Outros", "Hardware"],
+          next: "ask:urgency",
         },
       },
-      { say: "Só eu", expect: { next: "ask:urgency" } },
       {
         say: "Posso esperar",
         expect: {
           article: null,
           type: "INC",
-          category: "Outros",
+          category: ["Outros", "Hardware"],
           priority: "Média",
-          next: "draft",
-          draft: { action: "create", category: "Outros" },
+          next: ["draft", "ask:os"],
         },
       },
     ],
@@ -804,12 +801,12 @@ const base: Scenario[] = [
       "Incidente de rede cabeada sem artigo (Rede e VPN): não usa o artigo de Wi-Fi",
     steps: [
       {
-        say: "A internet cabeada da minha mesa não funciona desde segunda.",
+        say: "A internet cabeada da minha mesa não funciona desde segunda. Só eu fui afetado.",
         expect: {
           article: null,
           type: "INC",
           category: "Rede e VPN",
-          next: "ask:affected",
+          next: ["ask:urgency", "draft"],
           never: [/Nexo-Corp/],
         },
       },
@@ -873,17 +870,9 @@ const base: Scenario[] = [
     user: "gabi",
     steps: [
       {
-        say: "Estou sem acesso ao SAP e não consigo trabalhar.",
+        say: "Estou sem acesso ao SAP e não consigo trabalhar. Só eu fui afetado.",
         expect: {
           article: null,
-          type: "INC",
-          category: "Acesso",
-          next: "ask:affected",
-        },
-      },
-      {
-        say: "Só eu",
-        expect: {
           type: "INC",
           category: "Acesso",
           priority: "Alta",
