@@ -122,3 +122,52 @@ export function commitmentNote(
     ? `a resposta chega antes das ${label}`
     : `o prazo (${formatClock(dueMs, now)}) é depois das ${label}; se não puder esperar, posso chamar um analista`;
 }
+
+/** Subcategoria exibida no card ("Hardware › Notebook"), deduzida do texto do chamado. */
+export function subcategory(category: string, text: string): string | null {
+  const t = text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const rules: Record<string, [RegExp, string][]> = {
+    Hardware: [
+      [/notebook|laptop/, "Notebook"],
+      [/monitor/, "Monitor"],
+      [/impressora/, "Impressora"],
+      [/mouse|teclado|headset/, "Periféricos"],
+    ],
+    "Rede e VPN": [
+      [/vpn/, "VPN"],
+      [/wi-?fi/, "Wi-Fi"],
+      [/rede|internet/, "Rede cabeada"],
+    ],
+    Acesso: [
+      [/sap/, "SAP"],
+      [/senha/, "Senha"],
+      [/pasta|sharepoint/, "Pasta compartilhada"],
+      [/mfa|token|autentica/, "MFA"],
+    ],
+    "E-mail": [
+      [/outlook/, "Outlook"],
+      [/sincroni/, "Sincronização"],
+    ],
+    Software: [[/instal|aplicativo|software/, "Instalação"]],
+  };
+  return rules[category]?.find(([re]) => re.test(t))?.[1] ?? null;
+}
+/** "16 out" ou, com hora, "16 out, 14:20" (fuso de Brasília). */
+export function shortDate(ms: number, withTime = false): string {
+  const tz = "America/Sao_Paulo";
+  const d = new Date(ms)
+    .toLocaleDateString("pt-BR", {
+      day: "2-digit",
+      month: "short",
+      timeZone: tz,
+    })
+    .replace(" de ", " ")
+    .replace(".", "");
+  if (!withTime) return d;
+  const hm = new Date(ms).toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: tz,
+  });
+  return `${d}, ${hm}`;
+}

@@ -22,6 +22,8 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { Button } from "./ui/button";
+import { shortDate, subcategory } from "../lib/intake";
+import { humanElapsed } from "../lib/rules";
 type User = {
   id: string;
   name: string;
@@ -36,6 +38,8 @@ type TicketData = {
   dueAt: number;
   category: string;
   description: string;
+  createdAt: number;
+  updatedAt: number;
 };
 type Conversation = {
   id: string;
@@ -66,7 +70,9 @@ type ListItem = Conversation & {
     ticketId: string | null;
     dueAt: number | null;
     confidence: number | null;
+    queue?: "N1" | "N2" | null;
   } | null;
+  online?: boolean;
 };
 type ChatState = {
   conversation: Conversation;
@@ -586,32 +592,40 @@ function TicketSelector({
   tickets: TicketData[];
   onSelect?: (id: string) => void;
 }) {
+  const [picked, setPicked] = useState<string | null>(null);
   return (
     <div className="mt-2 max-w-[600px] overflow-hidden rounded-[14px] border border-[#E6E8EC] bg-white shadow-[0_2px_8px_#1B243108]">
       {tickets.map((t) => (
         <button
           key={t.id}
           disabled={!onSelect}
-          onClick={() => onSelect?.(t.id)}
-          className="flex min-h-[46px] w-full items-center gap-3 border-b border-[#E6E8EC] px-4 text-left last:border-0 hover:bg-[#0062C40A]"
+          onClick={() => {
+            setPicked(t.id);
+            onSelect?.(t.id);
+          }}
+          className={`flex min-h-[46px] w-full items-center gap-3 border-b border-[#E6E8EC] px-4 text-left last:border-0 hover:bg-[#0062C40A] ${picked === t.id ? "bg-[#0062C40D]" : ""}`}
         >
-          <span className="size-4 shrink-0 rounded-full border border-[#C7CDD5]" />
-          <span className="w-[80px] shrink-0 text-[12.5px] font-medium text-[#5B6472]">
+          <span
+            className={`flex size-4 shrink-0 items-center justify-center rounded-full border ${picked === t.id ? "border-[#0062C4]" : "border-[#C7CDD5]"}`}
+          >
+            {picked === t.id && (
+              <span className="size-2 rounded-full bg-[#0062C4]" />
+            )}
+          </span>
+          <span className="w-[76px] shrink-0 text-[12.5px] font-medium text-[#5B6472]">
             {t.id}
           </span>
           <span className="min-w-0 flex-1 truncate text-[14px] font-medium">
             {t.title}
           </span>
-          <span className="hidden items-center gap-1.5 text-[12px] text-[#5B6472] sm:inline-flex">
+          <span className="hidden w-[140px] shrink-0 items-center gap-1.5 text-[12px] text-[#5B6472] sm:inline-flex">
             <span
               className={`size-1.5 rounded-full ${t.status === "Aprovado" || t.status === "Resolvido" ? "bg-[#00BD6C]" : t.status === "Aguardando analista" ? "bg-[#F5A500]" : "bg-[#0285F7]"}`}
             />
-            {t.status}
+            <span className="truncate">{t.status}</span>
           </span>
-          <span className="hidden w-[60px] shrink-0 whitespace-nowrap text-right text-[12px] text-[#5B6472] md:block">
-            {new Date(t.dueAt)
-              .toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })
-              .replace(" de ", " ")}
+          <span className="hidden w-[52px] shrink-0 whitespace-nowrap text-right text-[12px] tabular-nums text-[#5B6472] md:block">
+            {shortDate(t.createdAt)}
           </span>
         </button>
       ))}
@@ -650,22 +664,35 @@ function TicketDetail({
       <div className="mx-[18px] grid grid-cols-2 gap-3 border-t border-[#E6E8EC] py-3 text-[13px] sm:grid-cols-4">
         <div>
           <span className="block text-[#8E8E8E]">Categoria</span>
-          {ticket.category}
+          {[
+            ticket.category,
+            subcategory(
+              ticket.category,
+              `${ticket.title} ${ticket.description}`,
+            ),
+          ]
+            .filter(Boolean)
+            .join(" › ")}
         </div>
         <div>
           <span className="block text-[#8E8E8E]">Prioridade</span>
-          {ticket.priority}
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className={`size-1.5 rounded-full ${priorityDot[ticket.priority] || "bg-[#8E8E8E]"}`}
+            />
+            {ticket.priority}
+          </span>
         </div>
         <div>
-          <span className="block text-[#8E8E8E]">Status</span>
-          {ticket.status}
+          <span className="block text-[#8E8E8E]">Aberto em</span>
+          {shortDate(ticket.createdAt, true)}
         </div>
         <div>
-          <span className="block text-[#8E8E8E]">Prazo</span>
-          {new Date(ticket.dueAt).toLocaleString("pt-BR", {
-            dateStyle: "short",
-            timeStyle: "short",
-          })}
+          <span className="block text-[#8E8E8E]">Última atualização</span>
+          <span className={overdue ? "font-medium text-[#946300]" : ""}>
+            há {humanElapsed(now - ticket.updatedAt)}
+            {overdue ? " · prazo vencido" : ""}
+          </span>
         </div>
       </div>
       {(onTransfer || onAddInfo) && (
@@ -717,11 +744,13 @@ function DraftCard({
   onConfirm,
   onEdit,
   onCancel,
+  shortcut,
 }: {
   draft: DraftView;
   priority: unknown;
   due?: number;
   active: boolean;
+  shortcut?: string;
   onConfirm: () => void;
   onEdit: () => void;
   onCancel: () => void;
@@ -769,14 +798,20 @@ function DraftCard({
           {when && (
             <span className="text-[#5B6472]">
               {" "}
-              · prazo{" "}
-              {new Date(when).toLocaleString("pt-BR", {
-                weekday: "short",
-                day: "2-digit",
-                month: "2-digit",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              · resposta até{" "}
+              {new Date(when).toLocaleDateString("pt-BR") ===
+              new Date().toLocaleDateString("pt-BR")
+                ? new Date(when).toLocaleTimeString("pt-BR", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
+                : new Date(when).toLocaleString("pt-BR", {
+                    weekday: "short",
+                    day: "2-digit",
+                    month: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
             </span>
           )}
         </div>
@@ -789,6 +824,11 @@ function DraftCard({
         <div className="flex flex-wrap gap-2 border-t border-[#E6E8EC] bg-[#F6F7F9] px-2 py-2">
           <Button size="sm" onClick={onConfirm}>
             Confirmar <Check size={13} />
+            {shortcut && (
+              <kbd className="ml-1 rounded bg-white/20 px-1 text-[10.5px] font-medium">
+                {shortcut}
+              </kbd>
+            )}
           </Button>
           {draft.action !== "reopen" && (
             <Button variant="outline" size="sm" onClick={onEdit}>
@@ -836,7 +876,18 @@ function HandoffSummary({ m }: { m: Msg }) {
 function Message({ m, analyst = false }: { m: Msg; analyst?: boolean }) {
   const own = m.sender === "employee";
   const trace = traceOf(m.trace);
-  if (m.sender === "system" && trace.kind === "handoff") return null;
+  if (m.sender === "system" && trace.kind === "handoff")
+    return analyst ? (
+      <div className="flex items-center gap-3 py-1 text-[12px] text-[#5B6472]">
+        <span className="h-px flex-1 bg-[#DDE1E7]" />
+        <span className="inline-flex items-center gap-1.5">
+          <ArrowRight size={13} /> Transferida para{" "}
+          {trace.queue === "N2" ? "Suporte N2" : "Suporte N1"} ·{" "}
+          {clock(m.createdAt)}
+        </span>
+        <span className="h-px flex-1 bg-[#DDE1E7]" />
+      </div>
+    ) : null;
   // No console, avisos de sistema viram divisórias centralizadas.
   if (analyst && m.sender === "system")
     return (
@@ -1071,7 +1122,16 @@ function Employee({
   const bottom = useRef<HTMLDivElement>(null),
     inputRef = useRef<HTMLInputElement>(null),
     busyRef = useRef(false),
+    actRef = useRef<(a: "confirm", t?: string, q?: string) => Promise<void>>(
+      async () => {},
+    ),
     lastSend = useRef<string | null>(null);
+  // O Employee só monta no navegador (depois de checar a sessão), então é seguro ler o navigator.
+  const [mac] = useState(
+    () =>
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad/.test(navigator.platform),
+  );
   const load = useCallback(async () => {
     try {
       const next = await api<ChatState>("/api/chat");
@@ -1128,6 +1188,22 @@ function Employee({
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
   }, [state?.messages.length, progress.length, streamed, busy]);
+  const draftOpen =
+    !!state?.conversation.draft &&
+    state.conversation.draft !== "__processing__" &&
+    state.conversation.status === "agent";
+  // ⌘↵ / Ctrl+↵ confirma o rascunho pendente.
+  useEffect(() => {
+    if (!draftOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !busyRef.current) {
+        e.preventDefault();
+        void actRef.current("confirm");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [draftOpen]);
   async function act(
     action:
       "send" | "confirm" | "cancel" | "edit" | "select" | "transfer" | "new",
@@ -1205,6 +1281,9 @@ function Employee({
       setStreamed("");
     }
   }
+  useEffect(() => {
+    actRef.current = act;
+  });
   /** "Tentar de novo": reconecta, confere o que chegou e só reenvia o que faltou. */
   async function retry() {
     const lost = offline?.lost ?? null;
@@ -1377,6 +1456,7 @@ function Employee({
                         onConfirm={() => act("confirm")}
                         onEdit={() => act("edit")}
                         onCancel={() => act("cancel")}
+                        shortcut={mac ? "⌘↵" : "Ctrl+↵"}
                       />
                     )}
                   </div>
@@ -1533,6 +1613,8 @@ function Analyst({
       (ChatState & { conversation: ListItem }) | null
     >(null),
     [filter, setFilter] = useState("all"),
+    [queueFilter, setQueueFilter] = useState<"all" | "N1" | "N2">("all"),
+    [team, setTeam] = useState<string | null>(null),
     [search, setSearch] = useState(""),
     [text, setText] = useState(""),
     [busy, setBusy] = useState(false),
@@ -1540,6 +1622,7 @@ function Analyst({
   const load = useCallback(async () => {
     try {
       const v = await api<{
+        team: string | null;
         viewer: string;
         conversations: ListItem[];
         conversation: ListItem;
@@ -1548,6 +1631,7 @@ function Analyst({
       }>(`/api/analyst${id ? "?id=" + id : ""}`);
       if (v.viewer !== user.id) return onSessionLost();
       setList(v.conversations);
+      setTeam(v.team);
       if (id) setDetail(v as typeof detail);
     } catch (e) {
       if ((e as { status?: number }).status === 401) return onSessionLost();
@@ -1608,6 +1692,7 @@ function Analyst({
       (filter === "all" ||
         (filter === "mine" && c.analystId === user.id) ||
         filter === c.status) &&
+      (queueFilter === "all" || c.handoff?.queue === queueFilter) &&
       (!search ||
         c.employee.toLowerCase().includes(search.toLowerCase()) ||
         c.id.toLowerCase().includes(search.toLowerCase())),
@@ -1718,7 +1803,7 @@ function Analyst({
           <div className="flex items-center justify-between gap-2">
             <h1 className="text-[20px] font-semibold">Conversas</h1>
             <span className="rounded-full bg-[#00BD6C14] px-2.5 py-1 text-[11px] text-[#00804A]">
-              ● Disponível
+              ● Disponível{team ? ` · ${team}` : ""}
             </span>
           </div>
           <div className="relative mt-3">
@@ -1750,6 +1835,22 @@ function Analyst({
               </button>
             ))}
           </div>
+          <div
+            className="mt-2 flex items-center gap-1.5 text-[11.5px] text-[#5B6472]"
+            role="group"
+            aria-label="Fila"
+          >
+            Fila
+            {(["all", "N1", "N2"] as const).map((q) => (
+              <button
+                key={q}
+                onClick={() => setQueueFilter(q)}
+                className={`rounded-[6px] px-2 py-1 ${queueFilter === q ? "bg-[#1B2431] font-semibold text-white" : "bg-[#F6F7F9] text-[#3D4656]"}`}
+              >
+                {q === "all" ? "Todas" : `Suporte ${q}`}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2">
           {filtered.length === 0 && (
@@ -1765,8 +1866,14 @@ function Analyst({
                 onClick={() => setId(c.id)}
                 className={`flex w-full gap-3 rounded-[10px] border-b border-[#EEF0F3] p-2.5 text-left hover:bg-[#F6F7F9] ${id === c.id ? "bg-[#F6F7F9]" : ""}`}
               >
-                <span className="flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[#DCE9F7] text-[13px] font-semibold text-[#0062C4]">
+                <span className="relative flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[#DCE9F7] text-[13px] font-semibold text-[#0062C4]">
                   {initials(c.employee)}
+                  {c.online && (
+                    <span
+                      className="absolute bottom-0 right-0 size-3 rounded-full border-2 border-white bg-[#00BD6C]"
+                      title="Ativo agora"
+                    />
+                  )}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="flex justify-between gap-2">
@@ -1790,9 +1897,14 @@ function Analyst({
                     )}
                   </span>
                   <span
-                    className={`mt-1 block truncate text-[11.5px] ${st.cls}`}
+                    className={`mt-1 flex items-center gap-1.5 truncate text-[11.5px] ${st.cls}`}
                   >
-                    ● {st.text}
+                    <span className="truncate">● {st.text}</span>
+                    {c.handoff?.queue && c.status === "waiting" && (
+                      <span className="shrink-0 rounded bg-[#1B243110] px-1.5 py-px text-[10.5px] font-semibold text-[#1B2431]">
+                        {c.handoff.queue}
+                      </span>
+                    )}
                   </span>
                 </span>
               </button>
@@ -1813,8 +1925,11 @@ function Analyst({
               >
                 <ArrowLeft size={18} />
               </button>
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#DCE9F7] text-[12px] font-semibold text-[#0062C4]">
+              <span className="relative flex size-10 shrink-0 items-center justify-center rounded-full bg-[#DCE9F7] text-[12px] font-semibold text-[#0062C4]">
                 {initials(current.employee)}
+                {current.online && (
+                  <span className="absolute bottom-0 right-0 size-3 rounded-full border-2 border-white bg-[#00BD6C]" />
+                )}
               </span>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[14px] font-semibold">
@@ -1829,6 +1944,7 @@ function Analyst({
                         ? "encerrada"
                         : "com o agent"}
                   {handoff?.ticketId ? ` · ${handoff.ticketId}` : ""}
+                  {handoff?.queue ? ` · Suporte ${handoff.queue}` : ""}
                 </div>
               </div>
               {current.status === "analyst" &&
