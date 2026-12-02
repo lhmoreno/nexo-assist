@@ -6,6 +6,7 @@ import { articles } from "./schema";
 import { ticketService } from "./ticket-client";
 import { normalize, type Impact, type Urgency } from "./rules";
 import { cleanTitle } from "./intake";
+import { say } from "./progress";
 import { emptyFacts, type Facts } from "./facts";
 
 /**
@@ -95,6 +96,7 @@ export class TurnCache {
   /** A central de ajuda é consultada uma única vez por resposta, não importa quem peça. */
   knowledge(query: string) {
     if (!this.kb) {
+      say("Buscando na central de ajuda…");
       this.used.push("searchKnowledge");
       this.kb = searchKnowledge(query);
     }
@@ -102,6 +104,7 @@ export class TurnCache {
   }
   list(ownerId: string) {
     if (!this.tickets) {
+      say("Consultando seus chamados…");
       this.used.push("ticketService.list");
       this.tickets = ticketService.list(ownerId);
     }
@@ -207,6 +210,7 @@ export async function decide(
   mode: "mastra" | "demo";
   llm: LlmUsage | null;
 }> {
+  say("Entendendo sua mensagem…");
   if (process.env.DEMO_MODE === "true")
     return {
       decision: await demoDecision(input, ctx),

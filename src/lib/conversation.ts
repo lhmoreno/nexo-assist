@@ -43,6 +43,7 @@ import {
   type QuestionKind,
 } from "./facts";
 import { ticketService } from "./ticket-client";
+import { say } from "./progress";
 import { queueLabel, routeQueue } from "./teams";
 type Draft = {
   action: "create" | "update" | "reopen";
@@ -208,6 +209,7 @@ async function transfer(
   reason: string,
   o: { facts?: Facts; ticket?: Ticket; confidence?: number } = {},
 ) {
+  say("Preparando o resumo para o analista…");
   const [owner] = await db
     .select()
     .from(conversations)
@@ -638,6 +640,7 @@ async function createFlow(
       rules: ["Pergunta de esclarecimento antes do rascunho"],
       reason: `Falta informar: ${{ os: "sistema operacional", affected: "quem é afetado", urgency: "urgência", tried: "o que já foi tentado" }[q.kind]}.`,
     };
+  say("Montando o rascunho…");
   const impact: Impact =
     facts.affected && facts.affected !== "desconhecido"
       ? facts.affected
@@ -1020,6 +1023,11 @@ async function finishDraft(
     );
   }
   try {
+    say(
+      draft.action === "create"
+        ? "Criando o chamado…"
+        : "Atualizando o chamado…",
+    );
     let body = "";
     let created: Ticket | undefined;
     if (draft.action === "create") {

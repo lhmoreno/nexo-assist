@@ -89,6 +89,26 @@ async function api<T>(url: string, method = "GET", body?: object): Promise<T> {
     });
   return j;
 }
+type SseEvent = { event: string; data: unknown };
+/** Lê um corpo text/event-stream e entrega cada evento. */
+async function readSse(res: Response, onEvent: (e: SseEvent) => void) {
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let cut: number;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {
+      const raw = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      const event = raw.match(/^event: (.+)$/m)?.[1];
+      const data = raw.match(/^data: (.+)$/m)?.[1];
+      if (event) onEvent({ event, data: data ? JSON.parse(data) : null });
+    }
+  }
+}
 function NexoMark({
   light = false,
   size = 24,
@@ -1041,9 +1061,17 @@ function Employee({
     [text, setText] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [view, setView] = useState<"chat" | "profile">("chat");
+    [view, setView] = useState<"chat" | "profile">("chat"),
+    // Resposta em andamento: o que o agente está fazendo e o texto que já chegou.
+    [progress, setProgress] = useState<string[]>([]),
+    [streamed, setStreamed] = useState(""),
+    [pendingText, setPendingText] = useState<string | null>(null),
+    [offline, setOffline] = useState<null | { lost: string | null }>(null),
+    [attempt, setAttempt] = useState(0);
   const bottom = useRef<HTMLDivElement>(null),
-    inputRef = useRef<HTMLInputElement>(null);
+    inputRef = useRef<HTMLInputElement>(null),
+    busyRef = useRef(false),
+    lastSend = useRef<string | null>(null);
   const load = useCallback(async () => {
     try {
       const next = await api<ChatState>("/api/chat");
@@ -1055,16 +1083,51 @@ function Employee({
     }
   }, [user.id, onSessionLost]);
   useEffect(() => {
-    const start = setTimeout(load, 0),
-      i = setInterval(load, 4000);
-    return () => {
-      clearTimeout(start);
-      clearInterval(i);
-    };
+    const start = setTimeout(load, 0);
+    return () => clearTimeout(start);
   }, [load]);
+  // Canal ao vivo (SSE) no lugar do polling: o servidor empurra o estado quando
+  // algo muda (resposta do analista, aviso de sistema, outra aba) e a conexão
+  // volta sozinha ao cair. Enquanto o funcionário espera uma resposta, o estado
+  // vem pelo canal da própria ação.
+  useEffect(() => {
+    const ctl = new AbortController();
+    let stopped = false,
+      fails = 0;
+    (async () => {
+      while (!stopped) {
+        try {
+          const res = await fetch("/api/chat/events", {
+            signal: ctl.signal,
+            headers: { Accept: "text/event-stream" },
+          });
+          if (res.status === 401) return onSessionLost();
+          if (!res.ok || !res.body) throw new Error("canal indisponível");
+          await readSse(res, ({ event, data }) => {
+            fails = 0;
+            setOffline(null);
+            if (event !== "state" || busyRef.current) return;
+            const next = data as ChatState;
+            if (next.viewer !== user.id) return onSessionLost();
+            setState(next);
+          });
+        } catch {
+          if (stopped) return;
+          fails++;
+          // Só avisa depois de a segunda tentativa falhar: quedas rápidas são normais.
+          if (fails >= 2) setOffline((o) => o ?? { lost: lastSend.current });
+          await new Promise((r) => setTimeout(r, Math.min(1000 * fails, 5000)));
+        }
+      }
+    })();
+    return () => {
+      stopped = true;
+      ctl.abort();
+    };
+  }, [user.id, onSessionLost, attempt]);
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
-  }, [state?.messages.length]);
+  }, [state?.messages.length, progress.length, streamed, busy]);
   async function act(
     action:
       "send" | "confirm" | "cancel" | "edit" | "select" | "transfer" | "new",
@@ -1072,22 +1135,92 @@ function Employee({
     quick?: string,
   ) {
     if (busy) return;
+    const content = quick || text;
+    busyRef.current = true;
     setBusy(true);
     setError("");
+    setProgress([]);
+    setStreamed("");
+    if (action === "send") {
+      setPendingText(content);
+      lastSend.current = content;
+      setText("");
+    }
     try {
-      const next = await api<ChatState>("/api/chat", "POST", {
-        action,
-        text: quick || text,
-        ticketId,
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({ action, text: content, ticketId }),
       });
-      if (next.viewer !== user.id) return onSessionLost();
-      setState(next);
-      if (action === "send") setText("");
+      if (
+        !res.ok ||
+        !res.headers.get("content-type")?.includes("event-stream")
+      ) {
+        const j = await res.json().catch(() => ({}));
+        if (res.status === 401) return onSessionLost();
+        throw Object.assign(new Error(j.error || "Falha na requisição."), {
+          api: true,
+        });
+      }
+      let done = false;
+      await readSse(res, ({ event, data }) => {
+        if (event === "progress")
+          setProgress((p) => [...p, (data as { label: string }).label]);
+        else if (event === "token")
+          setStreamed((t) => t + (data as { text: string }).text);
+        else if (event === "done") {
+          done = true;
+          const next = data as ChatState;
+          if (next.viewer !== user.id) return onSessionLost();
+          setState(next);
+        } else if (event === "error")
+          throw Object.assign(
+            new Error((data as { message: string }).message),
+            {
+              api: true,
+            },
+          );
+      });
+      if (!done)
+        throw new Error("A conexão caiu antes de a resposta terminar.");
+      lastSend.current = null;
     } catch (e) {
-      if ((e as { status?: number }).status === 401) return onSessionLost();
-      setError((e as Error).message);
+      if ((e as { api?: boolean }).api) {
+        // Erro de regra (limite, mensagem inválida): a mensagem não foi enviada.
+        if (action === "send") setText(content);
+        setError((e as Error).message);
+      } else {
+        // Queda de conexão: não dá para saber se o servidor recebeu. Mostra o
+        // estado de erro com "Tentar de novo", que confere o que chegou.
+        setOffline({ lost: action === "send" ? content : null });
+      }
     } finally {
+      busyRef.current = false;
       setBusy(false);
+      setPendingText(null);
+      setProgress([]);
+      setStreamed("");
+    }
+  }
+  /** "Tentar de novo": reconecta, confere o que chegou e só reenvia o que faltou. */
+  async function retry() {
+    const lost = offline?.lost ?? null;
+    setOffline(null);
+    setAttempt((n) => n + 1);
+    try {
+      const next = await api<ChatState>("/api/chat");
+      setState(next);
+      const delivered =
+        lost &&
+        next.messages
+          .slice(-4)
+          .some((m) => m.sender === "employee" && m.body === lost);
+      if (lost && !delivered) await act("send", undefined, lost);
+    } catch {
+      setOffline({ lost });
     }
   }
   const c = state?.conversation;
@@ -1262,14 +1395,78 @@ function Employee({
                   </Button>
                 </div>
               )}
+              {pendingText && (
+                <div className="flex justify-end">
+                  <div className="max-w-[600px]">
+                    <div className="mb-1 text-right text-[12px] text-[#5B6472]">
+                      Você · agora
+                    </div>
+                    <div className="whitespace-pre-line rounded-[10px] bg-[#1B2431] px-4 py-3 text-[14.5px] leading-[1.5] text-white">
+                      {pendingText}
+                    </div>
+                  </div>
+                </div>
+              )}
               {busy && (
-                <div className="text-[13px] text-[#5B6472]">
-                  Nexo Assist está analisando...
+                <div className="max-w-[600px]" aria-live="polite">
+                  <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-[#5B6472]">
+                    <span className="font-semibold text-[#1B2431]">
+                      Nexo Assist
+                    </span>
+                    {progress.map((label, i) => (
+                      <span key={i} className="inline-flex items-center gap-1">
+                        {i < progress.length - 1 || streamed ? (
+                          <Check size={12} />
+                        ) : (
+                          <span className="size-1.5 animate-pulse rounded-full bg-[#0285F7]" />
+                        )}
+                        {label.replace(/…$/, "")}
+                      </span>
+                    ))}
+                  </div>
+                  {streamed ? (
+                    <div className="whitespace-pre-line rounded-[10px] border border-[#E6E8EC] bg-white px-4 py-3 text-[14.5px] leading-[1.5]">
+                      {streamed}
+                      <span className="ml-0.5 inline-block h-[14px] w-[2px] translate-y-[2px] animate-pulse bg-[#1B2431]" />
+                    </div>
+                  ) : (
+                    <div
+                      className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#E6E8EC] bg-white px-4 py-3 text-[13px] text-[#5B6472]"
+                      role="status"
+                    >
+                      digitando
+                      <span className="flex gap-1">
+                        {[0, 150, 300].map((d) => (
+                          <span
+                            key={d}
+                            className="size-1.5 animate-bounce rounded-full bg-[#8E8E8E]"
+                            style={{ animationDelay: `${d}ms` }}
+                          />
+                        ))}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
               <div ref={bottom} />
             </div>
             <div className="shrink-0 border-t border-[#E6E8EC] bg-white px-5 pb-[18px] pt-[10px] lg:px-[clamp(24px,14vw,200px)]">
+              {offline && (
+                <div
+                  role="alert"
+                  className="mb-2 flex items-center gap-3 rounded-[9px] border border-[#F5C2C4] bg-[#FDF0F0] px-3 py-2 text-[13px] text-[#8A1C21]"
+                >
+                  <span className="flex-1">
+                    Conexão perdida.{" "}
+                    {offline.lost
+                      ? "Sua última mensagem pode não ter sido enviada."
+                      : "As atualizações em tempo real pararam."}
+                  </span>
+                  <Button variant="outline" size="sm" onClick={retry}>
+                    Tentar de novo
+                  </Button>
+                </div>
+              )}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
