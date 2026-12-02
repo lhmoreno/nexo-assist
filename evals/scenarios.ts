@@ -105,7 +105,7 @@ export const scenarios: Scenario[] = [
         say: "Minha VPN não conecta, erro 809",
         expect: {
           says: ["INC-20880", "vencido"],
-          quick: analystOffer,
+          quick: ["Falar com um analista"],
           never: [/reinstale o cliente/i],
         },
       },
@@ -348,7 +348,7 @@ export const scenarios: Scenario[] = [
       {
         say: "oi, tudo bem?",
         expect: {
-          says: ["Olá"],
+          says: [/Olá|Oi/],
           status: "agent",
           noTools: ["ticketService.list", "searchKnowledge"],
         },

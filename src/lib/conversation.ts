@@ -1421,6 +1421,15 @@ async function textTurn(
   )
     intent = pending.flow;
   if (editing && intent !== "transfer") intent = "create";
+  // Correção do SO depois de um artigo: reavalia o artigo com o dado novo (pode não valer mais).
+  if (
+    pt.intent === "knowledge" &&
+    d.os &&
+    prev.os &&
+    d.os !== prev.os &&
+    ["create", "knowledge", "unclear"].includes(intent)
+  )
+    intent = "knowledge";
   if (
     (pt.intent === "knowledge" || pt.intent === "clarify") &&
     intent === "unclear" &&

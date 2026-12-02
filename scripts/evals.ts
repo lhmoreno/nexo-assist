@@ -1,4 +1,4 @@
-import { createWorld, runScenario } from "../evals/harness";
+import { createWorld, runScenario, stats } from "../evals/harness";
 import { scenarios } from "../evals/scenarios";
 
 /**
@@ -37,6 +37,10 @@ async function main() {
   }
   w.cleanup();
   console.log(`\n${picked.length - failed}/${picked.length} cenários passaram`);
+  if (llm && stats.llmTurns)
+    console.log(
+      `Custo: ${stats.turns} respostas, ${stats.llmTurns} com modelo · ${(stats.calls / stats.llmTurns).toFixed(1)} chamadas e ${Math.round(stats.tokens / stats.llmTurns)} tokens por resposta · ${Math.round(stats.ms / stats.turns)} ms por resposta`,
+    );
   process.exit(failed ? 1 : 0);
 }
 main();
