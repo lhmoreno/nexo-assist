@@ -4,6 +4,7 @@ import fs from "node:fs";
 const testDb = `./data/test-nexo-${randomUUID()}.sqlite`;
 process.env.DATABASE_URL = testDb;
 process.env.DEMO_MODE = "true";
+process.env.LEGACY_BACKOFF_MS = "5";
 let db: typeof import("../src/lib/db").db;
 let schema: typeof import("../src/lib/schema");
 let ticketService: typeof import("../src/lib/tickets").ticketService;
@@ -112,13 +113,28 @@ describe("fluxos seguros", () => {
     expect(human.messages.at(-1)?.sender).toBe("employee");
     expect(human.conversation.status).toBe("waiting");
   });
-  it("trata falha temporária sem criar dados", async () => {
+  it("falha persistente do legado vira erro claro, sem criar dados", async () => {
     process.env.LEGACY_FAILURE_RATE = "1";
-    await expect(ticketService.list(user)).rejects.toThrow(
-      "temporariamente indisponível",
-    );
-    process.env.LEGACY_FAILURE_RATE = "0";
-    expect((await conversationState(user)).tickets).toBeDefined();
+    try {
+      await expect(ticketService.list(user)).rejects.toThrow(
+        "temporariamente indisponível",
+      );
+    } finally {
+      process.env.LEGACY_FAILURE_RATE = "0";
+    }
+  });
+  it("repete com backoff e recupera quando o legado volta em poucos segundos", async () => {
+    process.env.LEGACY_FAILURE_RATE = "1";
+    process.env.LEGACY_BACKOFF_MS = "40";
+    setTimeout(() => (process.env.LEGACY_FAILURE_RATE = "0"), 100);
+    try {
+      const started = Date.now();
+      await expect(ticketService.list(user)).resolves.toBeInstanceOf(Array);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(80);
+    } finally {
+      process.env.LEGACY_FAILURE_RATE = "0";
+      process.env.LEGACY_BACKOFF_MS = "5";
+    }
   });
   it("redireciona assunto fora de TI e pede contexto ambíguo", async () => {
     const outside = await handleChat(user, {

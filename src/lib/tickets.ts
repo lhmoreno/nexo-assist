@@ -17,13 +17,32 @@ export class LegacyUnavailable extends Error {
   }
 }
 export class TicketError extends Error {}
-async function legacy<T>(operation: () => Promise<T>): Promise<T> {
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function attempt<T>(operation: () => Promise<T>): Promise<T> {
   const delay = Number(process.env.LEGACY_DELAY_MS || 0);
   if (delay > 3000) throw new LegacyUnavailable();
-  if (delay) await new Promise((r) => setTimeout(r, delay));
+  if (delay) await sleep(delay);
   if (Math.random() < Number(process.env.LEGACY_FAILURE_RATE || 0))
     throw new LegacyUnavailable();
   return operation();
+}
+/**
+ * O legado simulado oscila por alguns segundos. Falhas de indisponibilidade
+ * (ocorrem antes de qualquer escrita) são repetidas com backoff exponencial;
+ * erros de negócio (TicketError) nunca são repetidos. Criação é idempotente
+ * pela chave da operação, então uma nova tentativa não duplica chamado.
+ */
+export async function legacy<T>(operation: () => Promise<T>): Promise<T> {
+  const retries = Number(process.env.LEGACY_RETRIES ?? 3),
+    base = Number(process.env.LEGACY_BACKOFF_MS ?? 250);
+  for (let n = 0; ; n++) {
+    try {
+      return await attempt(operation);
+    } catch (e) {
+      if (!(e instanceof LegacyUnavailable) || n >= retries) throw e;
+      await sleep(base * 2 ** n);
+    }
+  }
 }
 type Level = "Crítica" | "Alta" | "Média" | "Baixa";
 const byId = (ownerId: string, id: string) =>
