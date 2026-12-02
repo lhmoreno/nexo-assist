@@ -15,10 +15,12 @@ export function addBusinessHours(date: Date, hours: number): Date {
   const d = new Date(date);
   let remaining = hours * 60;
   while (remaining > 0) {
-    d.setMinutes(d.getMinutes() + 1);
+    // O minuto só conta se começa dentro do expediente (seg-sex, 8h às 18h).
     const day = d.getDay(),
       hour = d.getHours();
-    if (day !== 0 && day !== 6 && hour >= 8 && hour < 18) remaining--;
+    const working = day !== 0 && day !== 6 && hour >= 8 && hour < 18;
+    d.setMinutes(d.getMinutes() + 1);
+    if (working) remaining--;
   }
   return d;
 }
