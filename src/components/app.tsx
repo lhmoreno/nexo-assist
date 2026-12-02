@@ -16,6 +16,10 @@ import {
   Eye,
   EyeOff,
   X,
+  KeyRound,
+  RotateCcw,
+  ChevronRight,
+  ArrowUpRight,
 } from "lucide-react";
 import { Button } from "./ui/button";
 type User = {
@@ -49,6 +53,20 @@ type Msg = {
   body: string;
   trace: string | null;
   createdAt: number;
+  /** Console do analista: nome de quem escreveu e selo (IA, Suporte N1...). */
+  senderName?: string;
+  badge?: string;
+};
+type ListItem = Conversation & {
+  employee: string;
+  preview?: string;
+  unread?: number;
+  handoff?: {
+    reason: string | null;
+    ticketId: string | null;
+    dueAt: number | null;
+    confidence: number | null;
+  } | null;
 };
 type ChatState = {
   conversation: Conversation;
@@ -409,9 +427,19 @@ function Trace({ raw }: { raw: string | null }) {
     clarify: "Pergunta de esclarecimento",
     cancel: "Cancelamento",
     denied: "Consulta negada (outro proprietário)",
+    edit: "Edição de rascunho",
+    ack: "Encerramento do assunto",
     error: "Erro",
   };
   const cond = (label: string, v: string) => (v ? [[label, v]] : []);
+  const llm = t.llm as
+    | {
+        calls: number;
+        inputTokens: number;
+        outputTokens: number;
+        totalTokens: number;
+      }
+    | undefined;
   const rows = [
     ["Intenção", intents[String(t.intent)] || t.intent || "Não informada"],
     ...cond(
@@ -438,6 +466,14 @@ function Trace({ raw }: { raw: string | null }) {
       typeof t.executionMs === "number"
         ? `${t.executionMs} ms`
         : "Não informado",
+    ],
+    [
+      "Chamadas ao LLM",
+      llm
+        ? `${llm.calls} chamada${llm.calls === 1 ? "" : "s"} · ${llm.totalTokens} tokens (${llm.inputTokens} entrada, ${llm.outputTokens} saída)`
+        : t.mode === "demo"
+          ? "Modo demo: sem LLM"
+          : "Nenhuma: decidido por regras",
     ],
     ["Erros", ((t.errors as string[]) || []).join("; ") || "Nenhum"],
   ];
@@ -638,12 +674,20 @@ type DraftView = {
   impact?: string;
   urgency?: string;
   ticketId?: string;
+  priority?: string;
+  dueAt?: number;
 };
 const impactText: Record<string, string> = {
   empresa: "Toda a empresa",
-  equipe: "Equipe",
-  pessoa: "Só você",
+  equipe: "Sua equipe",
+  pessoa: "Somente você",
   baixo: "Sem impacto relevante",
+};
+const priorityDot: Record<string, string> = {
+  Crítica: "bg-[#C4161D]",
+  Alta: "bg-[#F5A500]",
+  Média: "bg-[#0285F7]",
+  Baixa: "bg-[#8E8E8E]",
 };
 function DraftCard({
   draft,
@@ -651,6 +695,7 @@ function DraftCard({
   due,
   active,
   onConfirm,
+  onEdit,
   onCancel,
 }: {
   draft: DraftView;
@@ -658,18 +703,22 @@ function DraftCard({
   due?: number;
   active: boolean;
   onConfirm: () => void;
+  onEdit: () => void;
   onCancel: () => void;
 }) {
+  const level = String(priority || draft.priority || "");
+  const when = due ?? draft.dueAt;
+  const head =
+    draft.action === "create"
+      ? `Novo chamado · ${draft.type === "REQ" ? "Requisição" : "Incidente"}`
+      : draft.action === "update"
+        ? `Atualização de chamado · ${draft.ticketId}`
+        : `Reabertura de chamado · ${draft.ticketId}`;
   return (
     <div className="mt-2 max-w-[600px] overflow-hidden rounded-[14px] border border-[#E6E8EC] bg-white shadow-[0_2px_8px_#1B243108]">
-      <div className="px-[18px] pt-4 pb-3">
+      <div className="px-[18px] pb-3 pt-4">
         <div className="text-[12.5px] text-[#5B6472]">
-          {draft.action === "create"
-            ? "Novo chamado"
-            : draft.action === "update"
-              ? "Atualização de chamado"
-              : "Reabertura de chamado"}{" "}
-          · Rascunho{" "}
+          {head} · Rascunho{" "}
           <span className="float-right text-[#946300]">
             ● {active ? "Aguardando confirmação" : "Concluído ou cancelado"}
           </span>
@@ -677,47 +726,55 @@ function DraftCard({
         <h3 className="mt-2 text-[18px] font-semibold leading-6">
           {draft.title || draft.ticketId}
         </h3>
-        <p className="mt-1 whitespace-pre-line text-[13.5px] leading-5 text-[#3D4656]">
-          {draft.description}
-        </p>
+        {draft.description && (
+          <p className="mt-1 whitespace-pre-line text-[13.5px] leading-5 text-[#3D4656]">
+            {draft.action === "update" ? "Nova informação: " : ""}
+            {draft.description}
+          </p>
+        )}
       </div>
-      {draft.action === "create" && (
-        <div className="mx-[18px] grid grid-cols-2 gap-3 border-t border-[#E6E8EC] py-3 text-[13px] sm:grid-cols-5">
-          <div>
-            <span className="block text-[#8E8E8E]">Tipo</span>
-            {draft.type === "REQ" ? "Requisição (REQ)" : "Incidente (INC)"}
-          </div>
-          <div>
-            <span className="block text-[#8E8E8E]">Categoria</span>
-            {draft.category}
-          </div>
-          <div>
-            <span className="block text-[#8E8E8E]">Prioridade</span>
-            {String(priority || "—")}
-          </div>
-          <div>
-            <span className="block text-[#8E8E8E]">Prazo</span>
-            {due
-              ? new Date(due).toLocaleString("pt-BR", {
-                  weekday: "short",
-                  day: "2-digit",
-                  month: "2-digit",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })
-              : "—"}
-          </div>
-          <div>
-            <span className="block text-[#8E8E8E]">Afetados</span>
-            {impactText[draft.impact || ""] || draft.impact}
-          </div>
+      <div className="mx-[18px] grid grid-cols-2 gap-3 border-t border-[#E6E8EC] py-3 text-[13px] sm:grid-cols-3">
+        <div>
+          <span className="block text-[#8E8E8E]">Categoria</span>
+          {draft.category || "—"}
         </div>
-      )}
+        <div>
+          <span className="block text-[#8E8E8E]">Prioridade</span>
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className={`size-1.5 rounded-full ${priorityDot[level] || "bg-[#8E8E8E]"}`}
+            />
+            {level || "—"}
+          </span>
+          {when && (
+            <span className="text-[#5B6472]">
+              {" "}
+              · prazo{" "}
+              {new Date(when).toLocaleString("pt-BR", {
+                weekday: "short",
+                day: "2-digit",
+                month: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </span>
+          )}
+        </div>
+        <div>
+          <span className="block text-[#8E8E8E]">Afetados</span>
+          {impactText[draft.impact || ""] || draft.impact || "—"}
+        </div>
+      </div>
       {active && (
-        <div className="flex gap-2 border-t border-[#E6E8EC] bg-[#F6F7F9] px-2 py-2">
+        <div className="flex flex-wrap gap-2 border-t border-[#E6E8EC] bg-[#F6F7F9] px-2 py-2">
           <Button size="sm" onClick={onConfirm}>
             Confirmar <Check size={13} />
           </Button>
+          {draft.action !== "reopen" && (
+            <Button variant="outline" size="sm" onClick={onEdit}>
+              Editar
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={onCancel}>
             Cancelar
           </Button>
@@ -729,58 +786,98 @@ function DraftCard({
     </div>
   );
 }
+const clock = (t: number) =>
+  new Date(t).toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+/** Resumo da transferência: fixado no topo da conversa, só para analistas. */
+function HandoffSummary({ m }: { m: Msg }) {
+  const [title, ...lines] = m.body.split("\n");
+  return (
+    <div className="rounded-[10px] border border-[#F5A500] bg-[#FFF8E8] px-4 py-3 text-[13px] leading-5 text-[#1B2431]">
+      <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#946300]">
+        <Headphones size={14} /> {title}
+        <span className="ml-auto text-[11px] font-normal">
+          visível só para analistas
+        </span>
+      </div>
+      {lines.map((l) => {
+        const [k, ...v] = l.split(": ");
+        return (
+          <div key={l}>
+            <strong>{k}:</strong> {v.join(": ")}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 function Message({ m, analyst = false }: { m: Msg; analyst?: boolean }) {
   const own = m.sender === "employee";
-  if (m.sender === "system" && traceOf(m.trace).kind === "handoff") {
-    const [title, ...lines] = m.body.split("\n");
+  const trace = traceOf(m.trace);
+  if (m.sender === "system" && trace.kind === "handoff") return null;
+  // No console, avisos de sistema viram divisórias centralizadas.
+  if (analyst && m.sender === "system")
     return (
-      <div className="max-w-[600px] rounded-[10px] border border-[#F5A500] bg-[#FFF8E8] px-4 py-3 text-[13px] leading-5 text-[#1B2431]">
-        <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#946300]">
-          <Headphones size={14} /> {title}
-          <span className="ml-auto text-[11px] font-normal">
-            visível só para analistas
-          </span>
-        </div>
-        {lines.map((l) => {
-          const [k, ...v] = l.split(": ");
-          return (
-            <div key={l}>
-              <strong>{k}:</strong> {v.join(": ")}
-            </div>
-          );
-        })}
+      <div className="flex items-center gap-3 py-1 text-[12px] text-[#5B6472]">
+        <span className="h-px flex-1 bg-[#DDE1E7]" />
+        <span className="inline-flex items-center gap-1.5">
+          <Headphones size={13} /> {m.body} · {clock(m.createdAt)}
+        </span>
+        <span className="h-px flex-1 bg-[#DDE1E7]" />
       </div>
     );
-  }
+  // Funcionário: as próprias mensagens à direita. Console: as do funcionário à esquerda.
+  const right = analyst ? !own : own;
+  const label = analyst
+    ? m.sender === "employee"
+      ? m.senderName || "Funcionário"
+      : m.sender === "agent"
+        ? "Nexo Assist"
+        : m.senderName || "Analista"
+    : own
+      ? "Você"
+      : m.sender === "agent"
+        ? "Nexo Assist"
+        : m.sender === "analyst"
+          ? "Analista"
+          : "Sistema";
   return (
-    <div
-      className={"flex " + (own && !analyst ? "justify-end" : "justify-start")}
-    >
+    <div className={"flex " + (right ? "justify-end" : "justify-start")}>
       <div
-        className={"min-w-0 max-w-[600px] " + (own && !analyst ? "" : "w-full")}
+        className={
+          "min-w-0 max-w-[600px] " + (right && !analyst ? "" : "w-full")
+        }
       >
         {(m.sender !== "agent" || analyst) && (
           <div
             className={
-              "mb-1 text-[12px] text-[#5B6472] " +
-              (own && !analyst ? "text-right" : "")
+              "mb-1 flex items-center gap-1.5 text-[12px] text-[#5B6472] " +
+              (right ? "justify-end" : "")
             }
           >
-            {m.sender === "employee"
-              ? "Você"
-              : m.sender === "agent"
-                ? "Nexo Assist"
-                : m.sender === "analyst"
-                  ? "Analista"
-                  : "Sistema"}{" "}
-            ·{" "}
-            {new Date(m.createdAt).toLocaleTimeString("pt-BR", {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
+            <span
+              className={analyst && !own ? "font-medium text-[#1B2431]" : ""}
+            >
+              {label}
+            </span>
+            {analyst && m.badge && (
+              <span
+                className={
+                  "rounded px-1.5 py-px text-[10.5px] font-semibold " +
+                  (m.sender === "agent"
+                    ? "bg-[#DCE9F7] text-[#0062C4]"
+                    : "bg-[#DDF3E6] text-[#00804A]")
+                }
+              >
+                {m.badge}
+              </span>
+            )}
+            {!analyst && <span>· {clock(m.createdAt)}</span>}
           </div>
         )}
-        {m.sender === "agent" && <Trace raw={m.trace} />}
+        {m.sender === "agent" && !analyst && <Trace raw={m.trace} />}
         <div
           className={
             "whitespace-pre-line rounded-[10px] px-4 py-3 text-[14.5px] leading-[1.5] " +
@@ -796,6 +893,11 @@ function Message({ m, analyst = false }: { m: Msg; analyst?: boolean }) {
           }
         >
           {m.body}
+          {analyst && (
+            <span className="ml-3 whitespace-nowrap text-[11px] text-[#8E8E8E]">
+              {clock(m.createdAt)}
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -865,6 +967,7 @@ function Shell({
   );
 }
 function Profile({ user }: { user: User }) {
+  const [sent, setSent] = useState(false);
   return (
     <div className="h-screen bg-white">
       <header className="flex h-16 items-center border-b border-[#E6E8EC] px-8 text-[13px] text-[#5B6472]">
@@ -876,19 +979,50 @@ function Profile({ user }: { user: User }) {
         <p className="mt-1 text-[14px] text-[#5B6472]">
           Seus dados de acesso ao service desk de TI.
         </p>
-        <div className="mt-8 overflow-hidden rounded-[14px] border border-[#E6E8EC]">
+        <div className="mt-8 overflow-hidden rounded-[14px] border border-[#E6E8EC] shadow-[0_2px_8px_#1B243108]">
           <div className="grid grid-cols-[140px_1fr] border-b border-[#E6E8EC] p-4 text-[14px]">
             <span className="text-[#5B6472]">Nome</span>
             {user.name}
           </div>
-          <div className="grid grid-cols-[140px_1fr] p-4 text-[14px]">
+          <div className="grid grid-cols-[140px_1fr_auto] items-center p-4 text-[14px]">
             <span className="text-[#5B6472]">E-mail corporativo</span>
             <span className="truncate">{user.email}</span>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-[#5B6472]">
+              <LockKeyhole size={13} /> Gerenciado pela TI
+            </span>
+          </div>
+        </div>
+        <div className="mt-6 overflow-hidden rounded-[14px] border border-[#E6E8EC] shadow-[0_2px_8px_#1B243108]">
+          <div className="flex items-center gap-4 p-4">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#F6F7F9]">
+              <KeyRound size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-semibold">Senha</div>
+              <div className="text-[13px] text-[#5B6472]">
+                Alterada há 42 dias
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSent(true)}
+              disabled={sent}
+            >
+              <RotateCcw size={14} />{" "}
+              {sent ? "Link enviado" : "Redefinir senha"}
+            </Button>
+          </div>
+          <div className="flex items-center gap-2 border-t border-[#E6E8EC] bg-[#F6F7F9] px-4 py-3 text-[13px] text-[#5B6472]">
+            <Mail size={14} />
+            {sent
+              ? `Link de redefinição enviado para ${user.email}.`
+              : `Enviaremos um link de redefinição para ${user.email}.`}
           </div>
         </div>
         <p className="mt-6 rounded-[14px] bg-[#F6F7F9] p-4 text-[13px] text-[#5B6472]">
           Ambiente de demonstração: qualquer senha não vazia é aceita para os
-          usuários cadastrados.
+          usuários cadastrados, e a redefinição acima é apenas ilustrativa.
         </p>
       </div>
     </div>
@@ -932,7 +1066,8 @@ function Employee({
     bottom.current?.scrollIntoView({ behavior: "smooth" });
   }, [state?.messages.length]);
   async function act(
-    action: "send" | "confirm" | "cancel" | "select" | "transfer" | "new",
+    action:
+      "send" | "confirm" | "cancel" | "edit" | "select" | "transfer" | "new",
     ticketId?: string,
     quick?: string,
   ) {
@@ -1046,11 +1181,13 @@ function Employee({
                   <div key={m.id}>
                     <Message m={m} />
                     {m.sender === "agent" &&
-                      trace.intent === "list" &&
-                      !ticket &&
-                      m.body.includes("Selecione") && (
+                      Array.isArray(trace.listed) &&
+                      trace.listed.length > 0 &&
+                      !ticket && (
                         <TicketSelector
-                          tickets={state.tickets}
+                          tickets={state.tickets.filter((x) =>
+                            (trace.listed as string[]).includes(x.id),
+                          )}
                           onSelect={
                             c?.status === "agent"
                               ? (id) => act("select", id)
@@ -1062,14 +1199,18 @@ function Employee({
                       <TicketDetail
                         ticket={ticket}
                         onTransfer={
-                          c?.status === "agent"
+                          c?.status === "agent" && !trace.quick
                             ? () => act("transfer")
                             : undefined
                         }
-                        onAddInfo={() => {
-                          setText(`Atualizar chamado ${ticket.id}: `);
-                          inputRef.current?.focus();
-                        }}
+                        onAddInfo={
+                          trace.quick
+                            ? undefined
+                            : () => {
+                                setText(`Atualizar chamado ${ticket.id}: `);
+                                inputRef.current?.focus();
+                              }
+                        }
                       />
                     )}
                     {m.sender === "agent" &&
@@ -1083,7 +1224,11 @@ function Employee({
                               variant="outline"
                               size="sm"
                               disabled={busy}
-                              onClick={() => act("send", undefined, q)}
+                              onClick={() =>
+                                /^falar com (um )?analista$/i.test(q)
+                                  ? act("transfer")
+                                  : act("send", undefined, q)
+                              }
                             >
                               {q}
                             </Button>
@@ -1097,6 +1242,7 @@ function Employee({
                         due={trace.dueAt as number | undefined}
                         active={active}
                         onConfirm={() => act("confirm")}
+                        onEdit={() => act("edit")}
                         onCancel={() => act("cancel")}
                       />
                     )}
@@ -1184,12 +1330,10 @@ function Analyst({
   onLogout: () => void;
   onSessionLost: () => void;
 }) {
-  const [list, setList] = useState<
-      (Conversation & { employee: string; preview?: string })[]
-    >([]),
+  const [list, setList] = useState<ListItem[]>([]),
     [id, setId] = useState<string | null>(null),
     [detail, setDetail] = useState<
-      (ChatState & { conversation: Conversation & { employee: string } }) | null
+      (ChatState & { conversation: ListItem }) | null
     >(null),
     [filter, setFilter] = useState("all"),
     [search, setSearch] = useState(""),
@@ -1200,11 +1344,8 @@ function Analyst({
     try {
       const v = await api<{
         viewer: string;
-        conversations: (Conversation & {
-          employee: string;
-          preview?: string;
-        })[];
-        conversation: Conversation & { employee: string };
+        conversations: ListItem[];
+        conversation: ListItem;
         messages: Msg[];
         tickets: TicketData[];
       }>(`/api/analyst${id ? "?id=" + id : ""}`);
@@ -1253,7 +1394,18 @@ function Analyst({
       });
     lastShown.current = { id, n };
   }, [detail?.messages.length, detail?.conversation.id, id]);
-  const waiting = list.filter((c) => c.status === "waiting").length;
+  const [now, setNow] = useState(() => Date.now()),
+    [showAll, setShowAll] = useState(false);
+  useEffect(() => {
+    const i = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(i);
+  }, []);
+  const count = {
+    waiting: list.filter((c) => c.status === "waiting").length,
+    agent: list.filter((c) => c.status === "agent").length,
+    mine: list.filter((c) => c.analystId === user.id).length,
+  };
+  const waiting = count.waiting;
   const filtered = list.filter(
     (c) =>
       (filter === "all" ||
@@ -1265,6 +1417,66 @@ function Analyst({
   );
   const current = detail?.conversation,
     tickets = detail?.tickets || [];
+  const summary = detail?.messages
+    .filter((m) => traceOf(m.trace).kind === "handoff")
+    .at(-1);
+  const handoff = current?.handoff;
+  const closedStatus = (st: string) => ["Resolvido", "Fechado"].includes(st);
+  const related =
+    tickets.find((t) => t.id === handoff?.ticketId) ??
+    tickets.filter((t) => !closedStatus(t.status)).at(-1) ??
+    null;
+  const others = tickets
+    .filter((t) => t.id !== related?.id)
+    .sort(
+      (x, y) => Number(closedStatus(x.status)) - Number(closedStatus(y.status)),
+    );
+  const firstName = current?.employee.split(" ")[0] ?? "";
+  const dueLabel = (due?: number | null) => {
+    if (!due) return "";
+    const min = Math.round((due - now) / 60000);
+    if (min <= 0) return "contato atrasado";
+    return min < 60
+      ? `contato em ${min} min`
+      : `contato em ${Math.round(min / 60)} h`;
+  };
+  const initials = (n: string) =>
+    n
+      .split(" ")
+      .map((x) => x[0])
+      .slice(0, 2)
+      .join("");
+  const statusLine = (c: ListItem) => {
+    if (c.status === "waiting") {
+      if (c.handoff?.confidence != null)
+        return {
+          cls: "text-[#946300]",
+          text: `Agent pediu ajuda · confiança ${Math.round(c.handoff.confidence * 100)}%`,
+        };
+      return {
+        cls: "text-[#C4161D]",
+        text: [
+          "Transferida",
+          c.handoff?.ticketId ??
+            (c.handoff?.reason && !/solicita/.test(c.handoff.reason)
+              ? c.handoff.reason
+              : null),
+          dueLabel(c.handoff?.dueAt),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    }
+    if (c.status === "analyst")
+      return {
+        cls: "text-[#0069C7]",
+        text:
+          c.analystId === user.id ? "Você está atendendo" : "Em atendimento",
+      };
+    if (c.status === "agent")
+      return { cls: "text-[#5B6472]", text: "Agent atendendo" };
+    return { cls: "text-[#5B6472]", text: "Encerrada" };
+  };
   return (
     <div className="flex h-screen bg-[#F6F7F9] text-[#1B2431]">
       <aside className="hidden w-16 shrink-0 flex-col items-center gap-2 border-r border-[#E6E8EC] bg-[#F6F7F9] pb-4 pt-4 sm:flex">
@@ -1305,7 +1517,7 @@ function Analyst({
       <aside
         className={`w-full shrink-0 border-r border-[#E6E8EC] bg-white lg:w-[380px] ${id ? "hidden lg:flex" : "flex"} flex-col`}
       >
-        <div className="border-b border-[#E6E8EC] px-4 pb-[10px] pt-4">
+        <div className="border-b border-[#E6E8EC] px-4 pb-[12px] pt-4">
           <div className="flex items-center justify-between gap-2">
             <h1 className="text-[20px] font-semibold">Conversas</h1>
             <span className="rounded-full bg-[#00BD6C14] px-2.5 py-1 text-[11px] text-[#00804A]">
@@ -1320,25 +1532,24 @@ function Analyst({
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Pesquisar conversa"
+              placeholder="Pesquisar conversa ou chamado"
               className="h-9 w-full rounded-[8px] bg-[#F6F7F9] pl-9 pr-3 text-[13px]"
             />
           </div>
-          <div className="mt-3 flex gap-1 overflow-x-auto pb-1">
+          <div className="mt-3 flex flex-wrap gap-1.5">
             {[
-              ["all", "Todas"],
-              ["waiting", "Precisam de você"],
-              ["agent", "Com o agent"],
-              ["mine", "Minhas"],
-              ["closed", "Encerradas"],
-            ].map(([value, label]) => (
+              ["all", "Todas", 0],
+              ["waiting", "Para você", count.waiting],
+              ["agent", "Com o agent", count.agent],
+              ["mine", "Minhas", count.mine],
+            ].map(([value, label, n]) => (
               <button
-                key={value}
-                onClick={() => setFilter(value)}
-                className={`shrink-0 rounded-[7px] px-2.5 py-1.5 text-[12px] ${filter === value ? "bg-[#0285F712] font-semibold text-[#0069C7]" : "bg-[#F6F7F9] text-[#3D4656]"}`}
+                key={String(value)}
+                onClick={() => setFilter(String(value))}
+                className={`inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] ${filter === value ? "bg-[#0285F712] font-semibold text-[#0069C7]" : "bg-[#F6F7F9] text-[#3D4656]"}`}
               >
                 {label}
-                {value === "waiting" && waiting > 0 ? ` ${waiting}` : ""}
+                {Number(n) > 0 && <span className="text-[11px]">{n}</span>}
               </button>
             ))}
           </div>
@@ -1349,47 +1560,47 @@ function Analyst({
               Nenhuma conversa neste filtro.
             </p>
           )}
-          {filtered.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => setId(c.id)}
-              className={`flex w-full gap-3 rounded-[10px] p-2.5 text-left hover:bg-[#F6F7F9] ${id === c.id ? "bg-[#F6F7F9]" : ""}`}
-            >
-              <span className="flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[#DCE9F7] text-[13px] font-semibold text-[#0062C4]">
-                {c.employee
-                  .split(" ")
-                  .map((x) => x[0])
-                  .slice(0, 2)
-                  .join("")}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex justify-between gap-2">
-                  <strong className="truncate text-[14px]">{c.employee}</strong>
-                  <small className="shrink-0 text-[11px] text-[#8E8E8E]">
-                    {new Date(c.updatedAt).toLocaleTimeString("pt-BR", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </small>
+          {filtered.map((c) => {
+            const st = statusLine(c);
+            return (
+              <button
+                key={c.id}
+                onClick={() => setId(c.id)}
+                className={`flex w-full gap-3 rounded-[10px] border-b border-[#EEF0F3] p-2.5 text-left hover:bg-[#F6F7F9] ${id === c.id ? "bg-[#F6F7F9]" : ""}`}
+              >
+                <span className="flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[#DCE9F7] text-[13px] font-semibold text-[#0062C4]">
+                  {initials(c.employee)}
                 </span>
-                <span className="mt-1 block truncate text-[12px] text-[#5B6472]">
-                  {c.preview || "Conversa iniciada"}
+                <span className="min-w-0 flex-1">
+                  <span className="flex justify-between gap-2">
+                    <strong className="truncate text-[14px]">
+                      {c.employee}
+                    </strong>
+                    <small
+                      className={`shrink-0 text-[11px] ${c.unread ? "font-semibold text-[#0062C4]" : "text-[#8E8E8E]"}`}
+                    >
+                      {clock(c.updatedAt)}
+                    </small>
+                  </span>
+                  <span className="mt-0.5 flex items-center justify-between gap-2">
+                    <span className="block min-w-0 truncate text-[12.5px] text-[#5B6472]">
+                      {c.preview || "Conversa iniciada"}
+                    </span>
+                    {!!c.unread && (
+                      <span className="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-[#0062C4] text-[10.5px] font-semibold text-white">
+                        {c.unread}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`mt-1 block truncate text-[11.5px] ${st.cls}`}
+                  >
+                    ● {st.text}
+                  </span>
                 </span>
-                <span
-                  className={`mt-1 block text-[11px] ${c.status === "waiting" ? "text-[#C4161D]" : c.status === "analyst" ? "text-[#00804A]" : "text-[#5B6472]"}`}
-                >
-                  ●{" "}
-                  {c.status === "waiting"
-                    ? "Aguardando atendimento"
-                    : c.status === "analyst"
-                      ? "Em atendimento"
-                      : c.status === "agent"
-                        ? "Com o agent"
-                        : "Encerrada"}
-                </span>
-              </span>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       </aside>
       <section
@@ -1406,22 +1617,21 @@ function Analyst({
                 <ArrowLeft size={18} />
               </button>
               <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#DCE9F7] text-[12px] font-semibold text-[#0062C4]">
-                {current.employee
-                  .split(" ")
-                  .map((x) => x[0])
-                  .slice(0, 2)
-                  .join("")}
+                {initials(current.employee)}
               </span>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[14px] font-semibold">
                   {current.employee}
                 </div>
-                <div className="text-[12px] text-[#5B6472]">
+                <div className="truncate text-[12px] text-[#5B6472]">
                   {current.status === "waiting"
                     ? "aguardando atendimento"
                     : current.status === "analyst"
                       ? "atendimento humano"
-                      : "com o agent"}
+                      : current.status === "closed"
+                        ? "encerrada"
+                        : "com o agent"}
+                  {handoff?.ticketId ? ` · ${handoff.ticketId}` : ""}
                 </div>
               </div>
               {current.status === "analyst" &&
@@ -1450,6 +1660,7 @@ function Analyst({
               ref={thread}
               className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 lg:px-10"
             >
+              {summary && <HandoffSummary m={summary} />}
               {detail?.messages.map((m) => (
                 <Message key={m.id} m={m} analyst />
               ))}
@@ -1457,13 +1668,16 @@ function Analyst({
             <div className="shrink-0 border-t border-[#E6E8EC] bg-white px-5 py-3 lg:px-5">
               {current.status === "waiting" && (
                 <div className="mb-2 flex items-center gap-3 rounded-[9px] bg-[#F5A50018] p-2.5">
-                  <Headphones size={18} className="text-[#946300]" />
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[#F5A50030]">
+                    <Headphones size={18} className="text-[#946300]" />
+                  </span>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-semibold">
-                      Aguardando atendimento humano
+                    <div className="truncate text-[13px] font-semibold">
+                      {firstName} espera um atendente
                     </div>
-                    <div className="text-[12px] text-[#5B6472]">
-                      O agente está pausado. Assuma a conversa para responder.
+                    <div className="truncate text-[12px] text-[#5B6472]">
+                      Agent pausado
+                      {handoff?.dueAt ? ` · até ${clock(handoff.dueAt)}` : ""}
                     </div>
                   </div>
                   <Button
@@ -1471,7 +1685,7 @@ function Analyst({
                     onClick={() => act("assume")}
                     disabled={busy}
                   >
-                    Assumir atendimento
+                    <Headphones size={14} /> Assumir atendimento
                   </Button>
                 </div>
               )}
@@ -1527,43 +1741,44 @@ function Analyst({
       <aside className="hidden w-[340px] shrink-0 flex-col border-l border-[#E6E8EC] bg-white xl:flex">
         <div className="flex h-16 shrink-0 flex-col justify-center border-b border-[#E6E8EC] px-5">
           <h2 className="text-[14px] font-semibold">
-            Chamados{" "}
-            {current
-              ? `de ${current.employee.split(" ")[0]}`
-              : "do funcionário"}
+            Chamados {current ? `de ${firstName}` : "do funcionário"}
           </h2>
           <p className="text-[12px] text-[#5B6472]">
-            {
-              tickets.filter(
-                (t) => !["Resolvido", "Fechado", "Aprovado"].includes(t.status),
-              ).length
-            }{" "}
-            abertos ·{" "}
-            {
-              tickets.filter((t) =>
-                ["Resolvido", "Fechado", "Aprovado"].includes(t.status),
-              ).length
-            }{" "}
-            encerrados
+            {tickets.filter((t) => !closedStatus(t.status)).length} abertos ·{" "}
+            {tickets.filter((t) => closedStatus(t.status)).length} encerrados
           </p>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
-          {tickets.length > 0 && (
+          {related && (
             <>
               <h3 className="mb-3 text-[12px] text-[#5B6472]">
                 Desta conversa
               </h3>
-              <TicketCard ticket={tickets[tickets.length - 1]} />
+              <TicketCard ticket={related} />
+            </>
+          )}
+          {others.length > 0 && (
+            <>
               <h3 className="mb-1 mt-8 text-[12px] text-[#5B6472]">
                 Outros chamados
               </h3>
-              {tickets.slice(0, -1).map((t) => (
-                <div key={t.id} className="border-b border-[#E6E8EC] py-3">
-                  <div className="flex justify-between text-[12px]">
-                    <span className="font-medium text-[#0069C7]">{t.id}</span>
-                    <span className="text-[#5B6472]">{t.status}</span>
+              {(showAll ? others : others.slice(0, 4)).map((t) => (
+                <div
+                  key={t.id}
+                  className="flex items-center gap-3 border-b border-[#E6E8EC] py-3"
+                >
+                  <span
+                    className={`size-1.5 shrink-0 rounded-full ${closedStatus(t.status) ? "bg-[#C7CDD5]" : t.status === "Aprovado" ? "bg-[#00BD6C]" : "bg-[#0285F7]"}`}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-medium">
+                      {t.title}
+                    </div>
+                    <div className="text-[12px] text-[#5B6472]">
+                      {t.id} · {t.status}
+                    </div>
                   </div>
-                  <div className="mt-1 text-[13px]">{t.title}</div>
+                  <ChevronRight size={15} className="text-[#8E8E8E]" />
                 </div>
               ))}
             </>
@@ -1574,6 +1789,19 @@ function Analyst({
             </p>
           )}
         </div>
+        {current && tickets.length > 0 && (
+          <div className="shrink-0 px-5 pb-4">
+            <button
+              onClick={() => setShowAll((v) => !v)}
+              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[9px] border border-[#E6E8EC] text-[13px] hover:bg-[#F6F7F9]"
+            >
+              {showAll
+                ? "Mostrar menos"
+                : `Ver todos os chamados ${firstName.endsWith("a") ? "da" : "do"} ${firstName}`}
+              {!showAll && <ArrowUpRight size={14} />}
+            </button>
+          </div>
+        )}
       </aside>
     </div>
   );
