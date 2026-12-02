@@ -507,10 +507,12 @@ async function saveTicketDraft(
   await saveDraft(cId, d);
   return d;
 }
-async function safeList(cache: TurnCache, userId: string) {
+async function safeList(turn: Pick<Turn, "cache" | "userId" | "legacyDown">) {
   try {
-    return await cache.list(userId);
+    return await turn.cache.list(turn.userId);
   } catch {
+    // Legado fora do ar: segue sem checar duplicidade e avisa a pessoa (ver finish).
+    turn.legacyDown = true;
     return null;
   }
 }
@@ -522,6 +524,8 @@ type Turn = {
   cache: TurnCache;
   /** Respostas de esclarecimento seguidas neste relato, para não perguntar sem fim. */
   rounds: number;
+  /** O legado não respondeu nesta resposta (a checagem de chamados foi pulada). */
+  legacyDown?: boolean;
 };
 
 async function createFlow(
@@ -546,7 +550,7 @@ async function createFlow(
   const query = `${facts.title ?? ""} ${facts.problem}`;
   // Antes de abrir outro chamado: já existe um sobre o mesmo assunto?
   if (!facts.checked) {
-    const owned = await safeList(cache, userId);
+    const owned = await safeList(turn);
     if (owned) {
       facts = { ...facts, checked: true };
       const note2 = buildDescription({
@@ -717,7 +721,7 @@ async function knowledgeFlow(
   const query = facts.problem || turn.text;
   // 1) Já existe chamado sobre isso? (só para relatos de problema, uma vez por conversa)
   if (!facts.checked && (d?.reportsProblem ?? false)) {
-    const owned = await safeList(cache, userId);
+    const owned = await safeList(turn);
     if (owned) {
       facts = { ...facts, checked: true };
       const sim = duplicateOf(query, owned, facts.category ?? undefined);
@@ -830,7 +834,7 @@ async function ticketAction(
 ): Promise<Out> {
   const { userId, c, cache } = turn;
   const intent = d.intent as "update" | "reopen";
-  const owned = (await safeList(cache, userId)) ?? [];
+  const owned = (await safeList(turn)) ?? [];
   const pool = owned.filter((t) =>
     intent === "update"
       ? isOpenStatus(t.status) || canReopen(t.resolvedAt)
@@ -1315,7 +1319,26 @@ async function textTurn(
   const finish = (
     o: Out,
     meta: { mode?: string; llm?: LlmUsage | null } = {},
-  ) => emitOut(c.id, o, { tools: cache.used, ...meta }, started);
+  ) =>
+    emitOut(
+      c.id,
+      turn.legacyDown
+        ? {
+            ...o,
+            body: `${o.body}\n\nO sistema de chamados está instável e não consegui verificar se você já tem um chamado sobre isso. Vou tentar de novo na próxima mensagem; nada é criado sem a sua confirmação.`,
+            rules: [
+              ...o.rules,
+              "Legado indisponível: checagem de duplicidade adiada",
+            ],
+            extra: {
+              ...o.extra,
+              errors: ["Sistema de chamados indisponível durante a consulta"],
+            },
+          }
+        : o,
+      { tools: cache.used, ...meta },
+      started,
+    );
   const others = (
     await db.select().from(users).where(eq(users.role, "employee"))
   ).filter((u) => u.id !== userId);
