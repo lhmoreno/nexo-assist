@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "seed": "tsx scripts/seed.ts",
-    "setup": "pnpm seed"
+    "setup": "pnpm seed",
+    "evals": "tsx scripts/evals.ts"
   },
   "dependencies": {
     "@fontsource/newsreader": "^5.3.0",

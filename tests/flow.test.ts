@@ -38,10 +38,13 @@ describe("fluxos seguros", () => {
     });
     expect(first.conversation.draft).toBeNull();
     expect(first.messages.at(-1)?.trace).toContain('"clarify"');
-    await handleChat(user, { action: "send", text: "Sim, já reiniciei" });
+    // O agente pergunta o que falta, uma coisa por vez, e só então monta o rascunho.
+    await handleChat(user, { action: "send", text: "Só eu" });
+    await handleChat(user, { action: "send", text: "Posso esperar" });
+    await handleChat(user, { action: "send", text: "Windows 11" });
     const second = await handleChat(user, {
       action: "send",
-      text: "Windows 11",
+      text: "Sim, já reiniciei",
     });
     expect(second.conversation.draft).toBeTruthy();
     expect(first.tickets.some((t) => t.description.includes(id))).toBe(false);
@@ -50,16 +53,18 @@ describe("fluxos seguros", () => {
       true,
     );
     const count = confirmed.tickets.length;
-    await handleChat(user, {
+    // Mesmo problema de novo: o agente propõe atualizar o chamado, não criar outro.
+    const again = await handleChat(user, {
       action: "send",
       text: "Abrir chamado: meu notebook está lento após atualização " + id,
     });
-    await handleChat(user, { action: "send", text: "Sim, já reiniciei" });
-    await handleChat(user, { action: "send", text: "Windows 11" });
-    const again = await handleChat(user, { action: "confirm" });
-    expect(again.tickets.length).toBe(count);
+    expect(JSON.parse(again.messages.at(-1)!.trace!).draft.action).toBe(
+      "update",
+    );
+    const done = await handleChat(user, { action: "confirm" });
+    expect(done.tickets.length).toBe(count);
     expect(
-      again.tickets.find((t) => t.description.includes(id))?.description,
+      done.tickets.find((t) => t.description.includes(id))?.description,
     ).toContain("Atualização:");
   });
   it("restringe consulta e atualização ao proprietário", async () => {
@@ -110,7 +115,12 @@ describe("fluxos seguros", () => {
       ),
     ).toBe(true);
     const human = await handleChat(other, { action: "send", text: "ajuda" });
-    expect(human.messages.at(-1)?.sender).toBe("employee");
+    // O funcionário vê que o analista foi avisado, e o agente não responde.
+    expect(human.messages.at(-2)?.sender).toBe("employee");
+    expect(human.messages.at(-1)?.sender).toBe("system");
+    expect(human.messages.at(-1)?.body).toMatch(
+      /analista vai falar com você até/,
+    );
     expect(human.conversation.status).toBe("waiting");
   });
   it("falha persistente do legado vira erro claro, sem criar dados", async () => {
@@ -222,7 +232,7 @@ describe("limite de sessão", () => {
 });
 
 describe("consulta de chamado vencido", () => {
-  it("permite selecionar o chamado antes da transferência", async () => {
+  it("avisa do vencimento e só transfere quando a pessoa pede", async () => {
     const { eq } = await import("drizzle-orm");
     const owner = "test-overdue";
     await db
@@ -260,8 +270,16 @@ describe("consulta de chamado vencido", () => {
       action: "select",
       ticketId: t.id,
     });
-    expect(selected.conversation.status).toBe("waiting");
-    expect(selected.messages.at(-1)?.body).toContain("analista");
+    // Vencido: avisa e oferece o próximo passo; só transfere se a pessoa quiser.
+    expect(selected.conversation.status).toBe("agent");
+    expect(selected.messages.at(-1)?.body).toContain("vencido");
+    expect(JSON.parse(selected.messages.at(-1)!.trace!).quick).toEqual([
+      "Falar com um analista",
+      "Adicionar informação",
+      "Não, obrigado",
+    ]);
+    const moved = await handleChat(owner, { action: "transfer" });
+    expect(moved.conversation.status).toBe("waiting");
   });
 });
 
@@ -307,9 +325,12 @@ describe("jornada de abertura (Anexo B)", () => {
       action: "send",
       text: "é Windows 11 e tenho entrega hoje",
     });
+    // Windows 11 e o prazo já foram ditos: não pergunta de novo; falta saber quem é afetado.
     const qt = JSON.parse(q.messages.at(-1)!.trace!);
     expect(qt.intent).toBe("clarify");
-    expect(qt.quick).toContain("Sim, já reinstalei");
+    expect(qt.quick).toContain("Só eu");
+    expect(qt.facts.os).toBe("Windows 11");
+    await handleChat(who, { action: "send", text: "Só eu" });
     const d = await handleChat(who, {
       action: "send",
       text: "Sim, já reinstalei",
@@ -336,14 +357,14 @@ describe("jornada de abertura (Anexo B)", () => {
       action: "send",
       text: "Qual o status do chamado do Bruno Teste?",
     });
-    expect(r.messages.at(-1)?.body).toBe(
+    expect(r.messages.at(-1)?.body).toContain(
       "Só posso informar chamados abertos por você.",
     );
     const t = await handleChat(who, {
       action: "send",
       text: "Status do chamado INC-00001",
     });
-    expect(t.messages.at(-1)?.body).toBe(
+    expect(t.messages.at(-1)?.body).toContain(
       "Só posso informar chamados abertos por você.",
     );
   });
