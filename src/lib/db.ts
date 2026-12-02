@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,user_id TEXT NOT NU
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id),sender TEXT NOT NULL,body TEXT NOT NULL,trace TEXT,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL REFERENCES users(id),type TEXT NOT NULL,title TEXT NOT NULL,description TEXT NOT NULL,category TEXT NOT NULL,impact TEXT NOT NULL,urgency TEXT NOT NULL,priority TEXT NOT NULL,status TEXT NOT NULL,due_at INTEGER NOT NULL,resolved_at INTEGER,updated_at INTEGER NOT NULL,created_at INTEGER NOT NULL,idempotency_key TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS ticket_operations(key TEXT PRIMARY KEY,owner_id TEXT NOT NULL REFERENCES users(id),ticket_id TEXT NOT NULL REFERENCES tickets(id),duplicate INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS articles(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,keywords TEXT NOT NULL);`;
+CREATE TABLE IF NOT EXISTS articles(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,keywords TEXT NOT NULL,condition TEXT);`;
 // As tabelas são criadas uma vez, antes da primeira consulta. O proxy faz toda
 // operação esperar essa inicialização, então nenhum chamador precisa lembrar dela.
 let ready: Promise<unknown> | null = null;
@@ -43,6 +43,12 @@ const init = () =>
         "PRAGMA foreign_keys = ON;\n" +
         ddl,
     )
+    // Bancos criados antes da coluna `condition` ganham a coluna sem perder dados.
+    .then(async () => {
+      const cols = await base.execute("PRAGMA table_info(articles)");
+      if (!cols.rows.some((r) => r.name === "condition"))
+        await base.execute("ALTER TABLE articles ADD COLUMN condition TEXT");
+    })
     .catch((e) => {
       ready = null;
       throw e;

@@ -78,4 +78,6 @@ export const articles = sqliteTable("articles", {
   title: text("title").notNull(),
   body: text("body").notNull(),
   keywords: text("keywords").notNull(),
+  /** JSON opcional com a condição de validade, ex.: {"os":["Windows 10"]}. */
+  condition: text("condition"),
 });
