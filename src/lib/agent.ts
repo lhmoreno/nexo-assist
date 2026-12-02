@@ -45,8 +45,8 @@ const intentSchema = z.object({
   aboutOtherPerson: z.boolean(),
   /** A mensagem relata um problema/falha (e não só uma dúvida informativa). */
   reportsProblem: z.boolean(),
-  /** Resumo do caso em 1 ou 2 frases, para o analista (usado nas transferências). */
-  summary: z.string(),
+  /** Há um rascunho em edição e a mensagem é de outro assunto (não é correção dele). */
+  topicChange: z.boolean(),
 });
 export type DecideContext = {
   /** Fatos já informados nesta conversa, extraídos de turnos anteriores. */
@@ -150,7 +150,7 @@ Campos:
 - description: o problema em 1 ou 2 frases objetivas, reescritas (não a mensagem crua).
 - since: desde quando acontece ("desde ontem"), senão null. tried: o que a pessoa já tentou. os: sistema operacional informado, senão null. deadline: compromisso ou prazo citado ("entrega hoje"), senão null.
 - impact: SÓ o que a pessoa disse sobre quem é afetado (empresa, equipe, pessoa). Se não disse, null; não presuma. urgency: SÓ o que ela disse (imediata se não consegue trabalhar; hoje se há compromisso hoje; normal/baixa se pode esperar), senão null.
-- summary: resumo do caso para um analista em até 2 frases (problema, o que já foi tentado, motivo de precisar de ajuda).
+- topicChange: só importa quando há um rascunho em edição. true se a mensagem trata de OUTRO assunto; false se corrige ou complementa o rascunho (título, afetados, urgência, SO, prazo, descrição).
 - Perguntas de esclarecimento, prioridade e prazo NÃO são sua tarefa: o backend decide.`,
     tools: {
       searchKnowledge: createTool({
@@ -223,7 +223,7 @@ export async function decide(
       .map((h) => clip(h))
       .join(
         "\n",
-      )}\n\n${ctx.knowledgeBefore ? "A última resposta do agente foi um artigo da central de ajuda.\n" : ""}${ctx.continuing ? "A última resposta do agente foi uma pergunta de esclarecimento sobre um chamado em preparo.\n" : ""}${ctx.editing ? `O funcionário pediu para EDITAR este rascunho; aplique a correção dele e mantenha o resto: ${ctx.editing}\n` : ""}Mensagem atual: ${input}`,
+      )}\n\n${ctx.knowledgeBefore ? "A última resposta do agente foi um artigo da central de ajuda.\n" : ""}${ctx.continuing ? "A última resposta do agente foi uma pergunta de esclarecimento sobre um chamado em preparo.\n" : ""}${ctx.editing ? `O funcionário pediu para EDITAR este rascunho; aplique a correção dele e mantenha o resto (não chame ferramentas neste turno): ${ctx.editing}\n` : ""}Mensagem atual: ${input}`,
     { structuredOutput: { schema: intentSchema } },
   );
   const usage = result.totalUsage;
@@ -247,6 +247,8 @@ const plain = (x: string) =>
   ` ${x.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()} `;
 const followUp =
   /\b(hoje|entrega|urgente|prazo|parado|nao resolv|continua|ainda nao|preciso|reuniao|apresentacao)\b/;
+const CORRECTION =
+  /\b(equipe|empresa|titulo|urgente|urgencia|hoje|amanha|reuniao|entrega|windows|macos|muda\w*|troca\w*|altera\w*|corrig\w*|na verdade|prioridade|categoria|desde|tentei|reinstal\w*|reinici\w*|posso esperar|so eu|apenas eu|nao consigo trabalhar|descricao)\b/;
 const PROBLEM =
   /\b(nao (conecta|abre|funciona|consigo|sincroniza|carrega|liga)|erro|falha|problema|trav\w*|lent[oa]|pisca\w*|piscando|sem acesso|bloquead\w*|parou|caiu|quebr\w*|sumiu)\b/;
 export function osFrom(text: string): string | null {
@@ -389,8 +391,14 @@ export async function demoDecision(
           ? "normal"
           : null;
   const os = osFrom(input);
+  const titleOverride = input
+    .match(/t[ií]tulo\s*(?:para|:|=)\s*["“]?([^"”\n]+?)["”]?\s*$/i)?.[1]
+    ?.trim();
   const since = input.match(/\bdesde\s+[^,.;]+/i)?.[0].trim() ?? null;
   const deadline =
+    input.match(
+      /(?:reuni[aã]o|entrega|apresenta[cç][aã]o|fechamento|prazo)[^,.;]*?\d{1,2}\s?h(?:\s?\d{2})?/i,
+    )?.[0] ||
     story.match(
       /(?:entrega|reuni[aã]o|apresenta[cç][aã]o|fechamento|prazo)[^,.;]*?(?:hoje|amanh[aã])/i,
     )?.[0] ||
@@ -426,7 +434,7 @@ export async function demoDecision(
     impact,
     urgency,
     confidence: intent === "unclear" && !greeting ? 0.4 : 0.85,
-    title: demoTitle(s, problem || input, os ?? ctx.facts.os),
+    title: titleOverride || demoTitle(s, problem || input, os ?? ctx.facts.os),
     description: sentence || input,
     ticketId: id,
     answer: greeting ? reply("greeting") : "",
@@ -439,6 +447,6 @@ export async function demoDecision(
     deadline,
     aboutOtherPerson: other && !t.includes("meus"),
     reportsProblem: reports,
-    summary: sentence,
+    topicChange: !!ctx.editing && !CORRECTION.test(raw),
   };
 }

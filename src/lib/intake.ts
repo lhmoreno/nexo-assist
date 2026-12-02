@@ -94,3 +94,31 @@ export function formatClock(ms: number, now = Date.now()): string {
   });
   return day(ms) === day(now) ? hm : `${formatDue(ms)}`;
 }
+
+/**
+ * Liga o prazo ao compromisso citado ("reunião às 14h"): diz se a resposta chega
+ * antes. Devolve null se não há horário ou se o horário de hoje já passou.
+ */
+export function commitmentNote(
+  deadline: string | null | undefined,
+  dueMs: number,
+  now = Date.now(),
+): string | null {
+  const m = deadline?.match(/(\d{1,2})\s?h(?:\s?(\d{2}))?/i);
+  if (!m) return null;
+  const [h, min] = [Number(m[1]), Number(m[2] ?? 0)];
+  if (h > 23) return null;
+  const sp = new Date(now - 3 * 3600000); // Brasília é UTC-3, sem horário de verão
+  const target = Date.UTC(
+    sp.getUTCFullYear(),
+    sp.getUTCMonth(),
+    sp.getUTCDate(),
+    h + 3,
+    min,
+  );
+  if (target <= now) return null;
+  const label = min ? `${h}h${String(min).padStart(2, "0")}` : `${h}h`;
+  return dueMs <= target
+    ? `a resposta chega antes das ${label}`
+    : `o prazo (${formatClock(dueMs, now)}) é depois das ${label}; se não puder esperar, posso chamar um analista`;
+}

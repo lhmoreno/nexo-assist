@@ -11,6 +11,7 @@ import {
   type LlmUsage,
 } from "./agent";
 import {
+  commitmentNote,
   buildDescription,
   cleanTitle,
   formatClock,
@@ -506,6 +507,8 @@ async function createFlow(
   turn: Turn,
   facts: Facts,
   note?: string,
+  /** Abertura do corpo quando o rascunho é refeito a partir de uma correção. */
+  lead?: string,
 ): Promise<Out> {
   const { userId, c, cache } = turn;
   const base = { intent: "create", rules: [] as string[], confidence: 1 };
@@ -657,10 +660,17 @@ async function createFlow(
   await saveDraft(c.id, draft);
   return {
     ...base,
-    body:
-      priority === "Crítica"
-        ? `Isso afeta ${impact === "empresa" ? "toda a empresa" : "a equipe"} e é crítico: preparei o chamado com prioridade Crítica e prazo até ${formatDue(dueMs)}. Ao confirmar, um analista é acionado na hora e recebe um resumo do caso.`
-        : `Preparei um rascunho do chamado ${type === "INC" ? "(incidente)" : "(requisição)"} com prioridade ${priority} e prazo até ${formatDue(dueMs)}. Confira os dados antes de criar.`,
+    body: (() => {
+      const commit = commitmentNote(facts.deadline, dueMs);
+      const due = formatDue(dueMs);
+      if (lead)
+        return `${lead} Prioridade ${priority}, prazo até ${due}${commit ? ` (${commit})` : ""}. Confira antes de criar.`;
+      if (priority === "Crítica")
+        return `Isso afeta ${impact === "empresa" ? "toda a empresa" : "a equipe"} e é crítico: preparei o chamado com prioridade Crítica e prazo até ${due}. Ao confirmar, um analista é acionado na hora e recebe um resumo do caso.`;
+      if (commit)
+        return `Coloquei prioridade ${priority.toLowerCase()} por causa do compromisso (${facts.deadline}): ${commit}. Confira antes de eu criar:`;
+      return `Preparei um rascunho do chamado ${type === "INC" ? "(incidente)" : "(requisição)"} com prioridade ${priority} e prazo até ${due}. Confira os dados antes de criar.`;
+    })(),
     draft,
     dueAt: dueMs,
     facts,
@@ -948,6 +958,122 @@ async function deniesAccess(
   return (named || third) && query;
 }
 
+/** Confirma ou cancela o rascunho pendente (botão ou mensagem livre: "sim", "não"). */
+async function finishDraft(
+  userId: string,
+  c: typeof conversations.$inferSelect,
+  kind: "confirm" | "cancel",
+  started: number,
+  echo: boolean,
+) {
+  const draft =
+    c.draft && c.draft !== "__processing__"
+      ? (JSON.parse(c.draft) as Draft)
+      : null;
+  if (!draft) throw new Error("Não há operação pendente de confirmação.");
+  const [locked] = await db
+    .update(conversations)
+    .set({ draft: "__processing__" })
+    .where(and(eq(conversations.id, c.id), eq(conversations.draft, c.draft!)))
+    .returning({ id: conversations.id });
+  if (!locked) throw new Error("A operação já está sendo processada.");
+  if (echo)
+    await addMessage(
+      c.id,
+      "employee",
+      kind === "confirm" ? "Confirmar" : "Cancelar",
+    );
+  const prevFacts = factsFrom((await lastAgentTrace(c.id)).facts);
+  if (kind === "cancel") {
+    await saveDraft(c.id, null);
+    return await emit(
+      c.id,
+      "Operação cancelada. Nenhum chamado foi alterado.",
+      {
+        intent: "cancel",
+        tools: [],
+        rules: ["Confirmação obrigatória"],
+        reason: "O funcionário cancelou.",
+        facts: emptyFacts(),
+        done: true,
+      },
+      started,
+    );
+  }
+  try {
+    let body = "";
+    let created: Ticket | undefined;
+    if (draft.action === "create") {
+      const result = await ticketService.create({
+        ownerId: userId,
+        type: draft.type!,
+        title: draft.title!,
+        description: draft.description!,
+        category: draft.category!,
+        impact: draft.impact!,
+        urgency: draft.urgency!,
+        key: c.id + ":" + c.draft,
+      });
+      created = result.ticket;
+      body = result.duplicate
+        ? `Atualizei o chamado existente ${result.ticket.id}; não criei outro. Prazo: ${formatDue(result.ticket.dueAt)}.`
+        : `Chamado ${result.ticket.id} criado com prioridade ${result.ticket.priority}. Prazo: ${formatDue(result.ticket.dueAt)}.`;
+      if (!result.duplicate && result.ticket.priority === "Crítica") {
+        await ticketService.transfer(userId, result.ticket.id);
+        const moved = await transfer(c.id, "chamado crítico", {
+          ticket: result.ticket,
+          facts: prevFacts,
+        });
+        body += ` Atendimento crítico: um analista foi acionado. ${moved.split(". ").slice(1).join(". ")}`;
+      }
+    } else if (draft.action === "update") {
+      const t = await ticketService.update(
+        userId,
+        draft.ticketId!,
+        draft.description!,
+      );
+      created = t;
+      body = `Atualizei o chamado ${t.id}. Prazo: ${formatDue(t.dueAt)}.`;
+    } else {
+      const t = await ticketService.reopen(userId, draft.ticketId!);
+      created = t;
+      body = `Reabri o chamado ${t.id}. Prazo: ${formatDue(t.dueAt)}.`;
+    }
+    await saveDraft(c.id, null);
+    return await emit(
+      c.id,
+      body,
+      {
+        intent: draft.action,
+        tools: ["ticketService"],
+        ticket: created,
+        rules: [
+          "Confirmação explícita",
+          "Autorização do proprietário",
+          "Idempotência",
+        ],
+        reason: "Operação confirmada pelo funcionário.",
+        facts: { ...emptyFacts(), ticketId: created?.id ?? null },
+        done: true,
+      },
+      started,
+    );
+  } catch (e) {
+    await saveDraft(c.id, draft);
+    return await emit(
+      c.id,
+      e instanceof Error ? e.message : "Erro no serviço de chamados.",
+      {
+        intent: draft.action,
+        tools: ["ticketService"],
+        errors: [String(e)],
+        reason: "A operação não foi concluída; rascunho preservado.",
+        facts: prevFacts,
+      },
+      started,
+    );
+  }
+}
 export async function handleChat(
   userId: string,
   input: {
@@ -1021,114 +1147,8 @@ export async function handleChat(
       .where(eq(conversations.id, c.id));
     return await conversationState(userId);
   }
-  if (input.action === "confirm" || input.action === "cancel") {
-    const draft =
-      c.draft && c.draft !== "__processing__"
-        ? (JSON.parse(c.draft) as Draft)
-        : null;
-    if (!draft) throw new Error("Não há operação pendente de confirmação.");
-    const [locked] = await db
-      .update(conversations)
-      .set({ draft: "__processing__" })
-      .where(and(eq(conversations.id, c.id), eq(conversations.draft, c.draft!)))
-      .returning({ id: conversations.id });
-    if (!locked) throw new Error("A operação já está sendo processada.");
-    await addMessage(
-      c.id,
-      "employee",
-      input.action === "confirm" ? "Confirmar" : "Cancelar",
-    );
-    const prevFacts = factsFrom((await lastAgentTrace(c.id)).facts);
-    if (input.action === "cancel") {
-      await saveDraft(c.id, null);
-      return await emit(
-        c.id,
-        "Operação cancelada. Nenhum chamado foi alterado.",
-        {
-          intent: "cancel",
-          tools: [],
-          rules: ["Confirmação obrigatória"],
-          reason: "O funcionário cancelou.",
-          facts: emptyFacts(),
-          done: true,
-        },
-        started,
-      );
-    }
-    try {
-      let body = "";
-      let created: Ticket | undefined;
-      if (draft.action === "create") {
-        const result = await ticketService.create({
-          ownerId: userId,
-          type: draft.type!,
-          title: draft.title!,
-          description: draft.description!,
-          category: draft.category!,
-          impact: draft.impact!,
-          urgency: draft.urgency!,
-          key: c.id + ":" + c.draft,
-        });
-        created = result.ticket;
-        body = result.duplicate
-          ? `Atualizei o chamado existente ${result.ticket.id}; não criei outro. Prazo: ${formatDue(result.ticket.dueAt)}.`
-          : `Chamado ${result.ticket.id} criado com prioridade ${result.ticket.priority}. Prazo: ${formatDue(result.ticket.dueAt)}.`;
-        if (!result.duplicate && result.ticket.priority === "Crítica") {
-          await ticketService.transfer(userId, result.ticket.id);
-          const moved = await transfer(c.id, "chamado crítico", {
-            ticket: result.ticket,
-            facts: prevFacts,
-          });
-          body += ` Atendimento crítico: um analista foi acionado. ${moved.split(". ").slice(1).join(". ")}`;
-        }
-      } else if (draft.action === "update") {
-        const t = await ticketService.update(
-          userId,
-          draft.ticketId!,
-          draft.description!,
-        );
-        created = t;
-        body = `Atualizei o chamado ${t.id}. Prazo: ${formatDue(t.dueAt)}.`;
-      } else {
-        const t = await ticketService.reopen(userId, draft.ticketId!);
-        created = t;
-        body = `Reabri o chamado ${t.id}. Prazo: ${formatDue(t.dueAt)}.`;
-      }
-      await saveDraft(c.id, null);
-      return await emit(
-        c.id,
-        body,
-        {
-          intent: draft.action,
-          tools: ["ticketService"],
-          ticket: created,
-          rules: [
-            "Confirmação explícita",
-            "Autorização do proprietário",
-            "Idempotência",
-          ],
-          reason: "Operação confirmada pelo funcionário.",
-          facts: { ...emptyFacts(), ticketId: created?.id ?? null },
-          done: true,
-        },
-        started,
-      );
-    } catch (e) {
-      await saveDraft(c.id, draft);
-      return await emit(
-        c.id,
-        e instanceof Error ? e.message : "Erro no serviço de chamados.",
-        {
-          intent: draft.action,
-          tools: ["ticketService"],
-          errors: [String(e)],
-          reason: "A operação não foi concluída; rascunho preservado.",
-          facts: prevFacts,
-        },
-        started,
-      );
-    }
-  }
+  if (input.action === "confirm" || input.action === "cancel")
+    return finishDraft(userId, c, input.action, started, true);
   if (input.action === "edit") {
     const draft =
       c.draft && c.draft !== "__processing__"
@@ -1204,10 +1224,8 @@ export async function handleChat(
   if (c.messageCount >= 30)
     throw new Error("Limite de 30 mensagens nesta sessão.");
   await enforceDailyLimits(userId);
-  if (c.draft)
-    throw new Error(
-      "Confirme, edite ou cancele o rascunho antes de enviar outra mensagem.",
-    );
+  if (c.draft === "__processing__")
+    throw new Error("A operação anterior ainda está sendo processada.");
   await addMessage(c.id, "employee", text);
   await db
     .update(conversations)
@@ -1215,6 +1233,7 @@ export async function handleChat(
     .where(eq(conversations.id, c.id));
   const cache = new TurnCache();
   try {
+    if (c.draft) return await draftTurn(userId, c, text, cache, started);
     return await textTurn(userId, c, text, cache, started);
   } catch (e) {
     return await emit(
@@ -1239,6 +1258,8 @@ async function textTurn(
   text: string,
   cache: TurnCache,
   started: number,
+  /** Assunto novo depois de descartar um rascunho: não herda o contexto anterior. */
+  fresh = false,
 ) {
   const asc = await db
     .select()
@@ -1248,7 +1269,7 @@ async function textTurn(
   const agentMsgs = asc.filter((m) => m.sender === "agent");
   const lastMsg = agentMsgs.at(-1);
   const pt = parse(lastMsg?.trace ?? null);
-  const live = !!lastMsg && !pt.done;
+  const live = !fresh && !!lastMsg && !pt.done;
   const prev = live ? factsFrom(pt.facts) : emptyFacts();
   const pending = (live ? (pt.pending as Pending) : null) ?? null;
   // Respostas que não fazem parte de um fluxo (recusa, fora de escopo, saudação)
@@ -1397,8 +1418,8 @@ async function textTurn(
   }
 
   // 5) O modelo classifica e extrai fatos; o código decide o resto.
-  const thread: string[] = [];
-  for (const m of [...asc].reverse()) {
+  const thread: string[] = fresh ? [text] : [];
+  for (const m of fresh ? [] : [...asc].reverse()) {
     if (m.sender === "agent" && parse(m.trace).done) break;
     if (m.sender === "employee" && !QUICK.test(m.body)) thread.unshift(m.body);
     if (thread.length >= 6) break;
@@ -1424,8 +1445,8 @@ async function textTurn(
     live && pt.intent === "edit" ? String(pt.editing ?? "") : null;
   const ctx: DecideContext = {
     facts: prev,
-    continuing: !!pending || pt.intent === "clarify",
-    knowledgeBefore: pt.intent === "knowledge",
+    continuing: !fresh && (!!pending || pt.intent === "clarify"),
+    knowledgeBefore: !fresh && pt.intent === "knowledge",
     thread,
     otherNames: others.map((u) => u.name.split(" ")[0]),
     editing,
@@ -1485,7 +1506,7 @@ async function textTurn(
         ? d.ticketId.toUpperCase()
         : null,
     // O resumo do modelo vale como síntese do caso; no modo demo montamos em código.
-    summary: mode === "mastra" && relato ? d.summary : null,
+    summary: null,
   });
   if (editing) {
     // Correção explícita do rascunho: vale mesmo que repita campos.
@@ -1585,4 +1606,151 @@ async function textTurn(
     { ...(await createFlow(turn, facts)), confidence: d.confidence },
     meta,
   );
+}
+
+const YES =
+  /^(?:sim|ok|isso|beleza|confirmo|confirmar|criar|vai|pode)(?:[,\s]+(?:pode(?: sim)?(?: criar| confirmar| abrir)?|por favor|mesmo|crie|confirma))?[.!\s]*$/i;
+const NO =
+  /^(?:n[aã]o|deixa|cancela|cancelar|esquece)(?:[,\s]+(?:deixa(?: pra l[aá]| assim)?|obrigad[oa]|precisa|cancela|esquece))?[.!\s]*$/i;
+/**
+ * Mensagem livre com rascunho pendente: o chat não trava. "sim" confirma,
+ * "não" cancela, correções refazem o rascunho e outro assunto pergunta se a
+ * pessoa quer descartar o rascunho.
+ */
+async function draftTurn(
+  userId: string,
+  c: typeof conversations.$inferSelect,
+  text: string,
+  cache: TurnCache,
+  started: number,
+) {
+  const draft = JSON.parse(c.draft!) as Draft;
+  const t = text.trim();
+  if (YES.test(t)) return finishDraft(userId, c, "confirm", started, false);
+  if (NO.test(t) || /^descartar/i.test(t)) {
+    if (/^descartar e continuar$/i.test(t)) {
+      // Descarta e responde ao assunto novo que ficou guardado.
+      const held = String((await lastAgentTrace(c.id)).held ?? "");
+      await saveDraft(c.id, null);
+      const fresh = { ...c, draft: null };
+      if (held) return textTurn(userId, fresh, held, cache, started, true);
+    }
+    return finishDraft(userId, c, "cancel", started, false);
+  }
+  const trace = await lastAgentTrace(c.id);
+  if (/^manter rascunho$/i.test(t))
+    return emit(
+      c.id,
+      "Mantive o rascunho. Confirme, edite ou cancele quando quiser.",
+      {
+        intent: "ack",
+        tools: [],
+        facts: factsFrom(trace.facts),
+        draft: draft,
+        rules: ["Rascunho preservado"],
+        reason: "O funcionário manteve o rascunho.",
+      },
+      started,
+    );
+  const prev = factsFrom(trace.facts);
+  const turn: Turn = { userId, c, text, cache, rounds: 0 };
+  const others = (
+    await db.select().from(users).where(eq(users.role, "employee"))
+  ).filter((u) => u.id !== userId);
+  const history = [
+    `agent: rascunho pendente: ${draft.title ?? draft.ticketId}`,
+    `employee: ${text}`,
+  ];
+  const {
+    decision: d,
+    mode,
+    llm,
+  } = await decide(
+    userId,
+    text,
+    history,
+    {
+      facts: prev,
+      continuing: false,
+      knowledgeBefore: false,
+      thread: [],
+      otherNames: others.map((u) => u.name.split(" ")[0]),
+      editing: c.draft,
+    },
+    cache,
+  );
+  const meta = { tools: cache.used, mode, llm };
+  const keep = (o: Out) => emitOut(c.id, o, meta, started);
+  // Outro assunto: não perde o rascunho sem perguntar.
+  if (d.topicChange || draft.action === "reopen")
+    return emit(
+      c.id,
+      `Você tem um rascunho pendente (${draft.title ?? draft.ticketId}). Quer descartá-lo e tratar este outro assunto?`,
+      {
+        intent: "clarify",
+        tools: cache.used,
+        quick: ["Descartar e continuar", "Manter rascunho"],
+        held: text,
+        draft,
+        facts: prev,
+        rules: ["Rascunho pendente: confirmar antes de descartar"],
+        reason: "A mensagem parece de outro assunto.",
+        mode,
+        llm: llm ?? undefined,
+      },
+      started,
+    );
+  if (draft.action === "update" && draft.ticketId) {
+    const own = await ticketService.get(userId, draft.ticketId);
+    if (own) {
+      const note = (d.description.length > 9 ? d.description : t).trim();
+      const next = await saveTicketDraft(c.id, own, "update", note);
+      return keep({
+        intent: "update",
+        body: `Atualizei o rascunho do ${own.id} com o seu texto. Confira antes de confirmar.`,
+        draft: next,
+        dueAt: next.dueAt,
+        facts: { ...prev, ticketId: own.id },
+        cls: {
+          type: own.type,
+          category: own.category,
+          impact: own.impact,
+          urgency: own.urgency,
+          priority: own.priority,
+        },
+        rules: ["Confirmação obrigatória", "Rascunho corrigido"],
+        reason: "Correção aplicada ao rascunho.",
+      });
+    }
+  }
+  // Correção de um rascunho de abertura: os fatos novos valem mais que os antigos.
+  const facts = mergeFacts(prev, {
+    os: d.os,
+    affected: d.impact === "baixo" ? "pessoa" : d.impact,
+    urgency: d.urgency,
+    tried: d.tried,
+    triedAsked: d.tried.length > 0,
+    since: d.since,
+    deadline: d.deadline,
+    category: d.category,
+    type: d.type,
+  });
+  // Título pedido pela pessoa vale ao pé da letra; o modelo não o reescreve.
+  const asked = text.match(
+    /t[ií]tulo\s*(?:para|:|=|seja)\s*["“']?(.+?)["”']?\s*$/i,
+  )?.[1];
+  if (asked) facts.title = cleanTitle(asked, 80);
+  if (
+    /descri[cç][aã]o|problema (?:é|foi)/i.test(text) &&
+    d.description.length > 9
+  )
+    facts.problem = d.description;
+  await saveDraft(c.id, null);
+  const out = await createFlow(
+    turn,
+    { ...facts, checked: true },
+    undefined,
+    "Atualizei o rascunho com a sua correção.",
+  );
+  return keep({ ...out, confidence: d.confidence });
 }

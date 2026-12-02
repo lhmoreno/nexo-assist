@@ -6,6 +6,19 @@ const analystOffer = [
   "Não, obrigado",
 ];
 
+/** Leva Ana a um rascunho de abertura pendente (prioridade Média). */
+const toDraft: Scenario["steps"] = [
+  {
+    say: "Abrir chamado: o monitor externo ficou sem imagem desde ontem. Só eu fui afetada.",
+    expect: { intent: "clarify" },
+  },
+  { say: "Posso esperar", expect: { intent: "clarify" } },
+  { say: "Windows 11", expect: { intent: "clarify" } },
+  {
+    say: "Ainda não",
+    expect: { draft: { action: "create", priority: "Média" } },
+  },
+];
 /**
  * Cenários de conversa sobre o seed (Anexo B). Cada passo diz o que o
  * funcionário faz e o que o agente deve responder. Rodam sem LLM (modo
@@ -421,6 +434,121 @@ export const scenarios: Scenario[] = [
         action: "edit",
         expect: { draft: null, intent: "edit", says: ["ajustar"] },
       },
+    ],
+  },
+  {
+    id: "rascunho-correcao-equipe",
+    title:
+      "Com rascunho pendente, 'na verdade é a equipe toda' refaz o rascunho como crítico",
+    steps: [
+      ...toDraft,
+      {
+        say: "na verdade é a equipe toda",
+        expect: {
+          says: ["Atualizei o rascunho"],
+          draft: { action: "create", priority: "Crítica", impact: "equipe" },
+        },
+      },
+    ],
+  },
+  {
+    id: "rascunho-correcao-titulo",
+    title: "Com rascunho pendente, 'muda o título para X' troca só o título",
+    steps: [
+      ...toDraft,
+      {
+        say: "muda o título para Monitor sem imagem na sala 3",
+        expect: {
+          draft: {
+            action: "create",
+            title: "Monitor sem imagem na sala 3",
+            priority: "Média",
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: "rascunho-correcao-urgencia",
+    title:
+      "Com rascunho pendente, urgência e compromisso novos sobem a prioridade",
+    steps: [
+      ...toDraft,
+      {
+        say: "é urgente, tenho reunião às 15h",
+        expect: {
+          draft: {
+            action: "create",
+            priority: "Alta",
+            description: /Compromisso: reunião às 15h/,
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: "rascunho-sim-confirma",
+    title: "Com rascunho pendente, 'sim' cria o chamado",
+    steps: [
+      ...toDraft,
+      {
+        say: "sim, pode criar",
+        expect: { says: ["Chamado INC-", "criado"], draft: null },
+      },
+    ],
+  },
+  {
+    id: "rascunho-nao-cancela",
+    title: "Com rascunho pendente, 'não' cancela sem criar nada",
+    steps: [
+      ...toDraft,
+      {
+        say: "não, deixa",
+        expect: {
+          says: ["cancelada"],
+          custom: async (_r, w) => {
+            const n = (await w.db.select().from(w.schema.tickets)).filter((t) =>
+              t.title.toLowerCase().includes("monitor externo"),
+            ).length;
+            if (n) throw new Error("criou chamado mesmo após cancelar");
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: "rascunho-outro-assunto",
+    title:
+      "Com rascunho pendente, outro assunto pergunta se quer descartar e depois responde",
+    steps: [
+      ...toDraft,
+      {
+        say: "Qual o horário do service desk?",
+        expect: {
+          intent: "clarify",
+          says: ["rascunho pendente"],
+          quick: ["Descartar e continuar", "Manter rascunho"],
+          noTools: ["searchKnowledge"],
+          draft: { action: "create" },
+        },
+      },
+      {
+        say: "Descartar e continuar",
+        expect: { intent: "knowledge", says: ["8h"], draft: null },
+      },
+    ],
+  },
+  {
+    id: "rascunho-manter",
+    title: "Manter o rascunho preserva o card para confirmar depois",
+    steps: [
+      ...toDraft,
+      { say: "Qual o horário do service desk?", expect: { intent: "clarify" } },
+      {
+        say: "Manter rascunho",
+        expect: { says: ["Mantive o rascunho"], draft: { action: "create" } },
+      },
+      { action: "confirm", expect: { says: ["Chamado INC-"] } },
     ],
   },
 ];
