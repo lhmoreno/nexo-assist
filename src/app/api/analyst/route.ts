@@ -6,38 +6,82 @@ import { db } from "@/lib/db";
 import { conversations, messages, tickets, users } from "@/lib/schema";
 import { addMessage } from "@/lib/conversation";
 import { touchAnalyst } from "@/lib/metrics";
+import { analystTeams } from "@/lib/teams";
 const action = z.object({
   conversationId: z.string(),
   action: z.enum(["assume", "reply", "return", "close"]),
   text: z.string().max(2000).optional(),
 });
+const parseTrace = (raw: string | null): Record<string, unknown> => {
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
 export async function GET(req: Request) {
   try {
     const analyst = await requireUser("analyst");
     await touchAnalyst(analyst.id);
     const id = new URL(req.url).searchParams.get("id");
-    const list = await Promise.all(
-      (
-        await db
-          .select()
-          .from(conversations)
-          .orderBy(desc(conversations.updatedAt))
-      ).map(async (c) => ({
+    // Uma consulta por tabela, não uma por conversa.
+    const [convs, people, all] = await Promise.all([
+      db.select().from(conversations).orderBy(desc(conversations.updatedAt)),
+      db.select().from(users),
+      db.select().from(messages).orderBy(messages.createdAt),
+    ]);
+    const nameOf = new Map(people.map((u) => [u.id, u.name]));
+    const byConv = new Map<string, typeof all>();
+    for (const m of all) {
+      const list = byConv.get(m.conversationId) ?? [];
+      list.push(m);
+      byConv.set(m.conversationId, list);
+    }
+    const list = convs.map((c) => {
+      const msgs = byConv.get(c.id) ?? [];
+      const visible = msgs.filter(
+        (m) => parseTrace(m.trace).kind !== "handoff",
+      );
+      const last = visible.at(-1);
+      const handoff = [...msgs]
+        .reverse()
+        .map((m) => parseTrace(m.trace))
+        .find((t) => t.kind === "handoff");
+      // Mensagens do funcionário sem resposta humana ainda.
+      const answeredAt = Math.max(
+        0,
+        ...msgs
+          .filter(
+            (m) =>
+              m.sender === "analyst" ||
+              (m.sender === "system" && m.body.includes("assumiu")),
+          )
+          .map((m) => m.createdAt),
+      );
+      const unread =
+        c.status === "waiting" || c.status === "analyst"
+          ? msgs.filter(
+              (m) => m.sender === "employee" && m.createdAt > answeredAt,
+            ).length
+          : 0;
+      return {
         ...c,
-        employee:
-          (await db.select().from(users).where(eq(users.id, c.userId)).get())
-            ?.name || "Funcionário",
-        preview:
-          (
-            await db
-              .select()
-              .from(messages)
-              .where(eq(messages.conversationId, c.id))
-              .orderBy(desc(messages.createdAt))
-              .get()
-          )?.body || "Conversa iniciada",
-      })),
-    );
+        employee: nameOf.get(c.userId) || "Funcionário",
+        preview: last
+          ? `${last.sender === "agent" ? "Nexo: " : ""}${last.body}`
+          : "Conversa iniciada",
+        lastSender: last?.sender ?? null,
+        unread,
+        handoff: handoff
+          ? {
+              reason: handoff.reason ?? null,
+              ticketId: handoff.ticketId ?? null,
+              dueAt: handoff.dueAt ?? null,
+              confidence: handoff.confidence ?? null,
+            }
+          : null,
+      };
+    });
     if (!id)
       return NextResponse.json(
         { conversations: list, viewer: analyst.id },
@@ -51,12 +95,27 @@ export async function GET(req: Request) {
         viewer: analyst.id,
         conversations: list,
         conversation: c,
-        messages: await db
-          .select()
-          .from(messages)
-          .where(eq(messages.conversationId, id))
-          .orderBy(messages.createdAt)
-          .all(),
+        // O nome de quem escreveu vai junto: funcionário, agente ou analista com a equipe.
+        messages: (byConv.get(id) ?? []).map((m) => {
+          const t = parseTrace(m.trace);
+          const who =
+            m.sender === "employee"
+              ? c.employee
+              : m.sender === "analyst"
+                ? nameOf.get(String(t.analystId ?? c.analystId ?? ""))
+                : undefined;
+          return {
+            ...m,
+            senderName: who,
+            badge:
+              m.sender === "analyst"
+                ? (analystTeams[String(t.analystId ?? c.analystId ?? "")] ??
+                  "Suporte")
+                : m.sender === "agent"
+                  ? "IA"
+                  : undefined,
+          };
+        }),
         tickets: await db
           .select()
           .from(tickets)
@@ -90,13 +149,18 @@ export async function POST(req: Request) {
         .set({ status: "analyst", analystId: u.id, updatedAt: Date.now() })
         .where(eq(conversations.id, c.id))
         .run();
-      await addMessage(c.id, "system", `${u.name} assumiu o atendimento.`);
+      await addMessage(
+        c.id,
+        "system",
+        `${u.name} assumiu o atendimento. Agente pausado.`,
+        { kind: "assumed", analystId: u.id },
+      );
     } else {
       if (c.status !== "analyst" || c.analystId !== u.id)
         throw new Error("Assuma a conversa para continuar.");
       if (v.action === "reply") {
         if (!v.text?.trim()) throw new Error("Resposta vazia.");
-        await addMessage(c.id, "analyst", v.text.trim());
+        await addMessage(c.id, "analyst", v.text.trim(), { analystId: u.id });
         await db
           .update(conversations)
           .set({ updatedAt: Date.now() })

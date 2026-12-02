@@ -3,12 +3,7 @@ import { db } from "./db";
 import { articles, conversations, messages, tickets, users } from "./schema";
 import { dueAt } from "./rules";
 import { emptyFacts } from "./facts";
-
-/** Equipe de cada analista, mostrada no selo das mensagens no console. */
-export const analystTeams: Record<string, string> = {
-  "a-joao": "Suporte N1",
-  "a-marina": "Suporte N2",
-};
+export { analystTeams } from "./teams";
 
 const USERS = [
   ["u-ana", "Ana Paula", "ana.paula@nexo.com", "employee"],
