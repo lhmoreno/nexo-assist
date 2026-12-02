@@ -37,6 +37,7 @@ export function cleanTitle(raw: string, max = 70): string {
 }
 
 export type IntakeFields = {
+  type?: "INC" | "REQ" | null;
   problem: string;
   tried: string[];
   os?: string | null;
@@ -46,26 +47,40 @@ export type IntakeFields = {
   urgency?: Urgency | null;
 };
 
-/** Descrição estruturada, para o analista não precisar perguntar de novo. */
+/** Compromisso real ("proposta até 18h", "reunião às 15h"); "hoje" ou "urgente" são urgência, não compromisso. */
+export const isCommitment = (d?: string | null) =>
+  !!d &&
+  /(reuni|entrega|apresenta|fechamento|prazo|proposta|vence|at[eé]\s|\d{1,2}\s?h)/i.test(
+    d,
+  );
+
+/**
+ * Descrição estruturada, para o analista não precisar perguntar de novo. Só entram
+ * campos com valor. Pedido (REQ) usa "Pedido:" e não tem campos de incidente
+ * (sistema operacional, o que já tentou).
+ */
 export function buildDescription(f: IntakeFields): string {
-  const lines = [`Problema: ${cap(f.problem.trim().replace(/[.\s]+$/, ""))}.`];
-  if (f.since?.trim())
+  const req = f.type === "REQ";
+  const lines = [
+    `${req ? "Pedido" : "Problema"}: ${cap(f.problem.trim().replace(/[.\s]+$/, ""))}.`,
+  ];
+  if (!req && f.since?.trim())
     lines.push(`Desde quando: ${f.since.trim().replace(/^desde\s+/i, "")}.`);
-  lines.push(
-    `Sistema operacional: ${f.os && f.os !== "desconhecido" ? f.os.trim() : "não informado"}.`,
-  );
-  lines.push(
-    f.tried.length
-      ? `Já tentou: ${f.tried.map((x) => x.trim().replace(/[.\s]+$/, "")).join("; ")}.`
-      : "Já tentou: nada informado.",
-  );
-  if (f.impact)
+  if (!req && f.os && f.os !== "desconhecido")
+    lines.push(`Sistema operacional: ${f.os.trim()}.`);
+  if (!req && f.tried.length)
     lines.push(
-      `Afetados: ${f.impact === "desconhecido" ? "não informado" : impactLabel[f.impact]}.`,
+      `Já tentou: ${f.tried.map((x) => x.trim().replace(/[.\s]+$/, "")).join("; ")}.`,
     );
-  lines.push(
-    `Compromisso: ${f.deadline?.trim() || (f.urgency ? urgencyLabel[f.urgency] : "sem compromisso informado")}.`,
-  );
+  // Em pedido, "só a pessoa" é o padrão e não vale registrar.
+  if (
+    f.impact &&
+    f.impact !== "desconhecido" &&
+    !(req && f.impact === "pessoa")
+  )
+    lines.push(`Afetados: ${impactLabel[f.impact]}.`);
+  if (isCommitment(f.deadline))
+    lines.push(`Compromisso: ${f.deadline!.trim().replace(/[.\s]+$/, "")}.`);
   return lines.join("\n");
 }
 
@@ -103,7 +118,7 @@ export function commitmentNote(
   deadline: string | null | undefined,
   dueMs: number,
   now = Date.now(),
-): string | null {
+): { before: boolean; label: string } | null {
   const m = deadline?.match(/(\d{1,2})\s?h(?:\s?(\d{2}))?/i);
   if (!m) return null;
   const [h, min] = [Number(m[1]), Number(m[2] ?? 0)];
@@ -117,10 +132,10 @@ export function commitmentNote(
     min,
   );
   if (target <= now) return null;
-  const label = min ? `${h}h${String(min).padStart(2, "0")}` : `${h}h`;
-  return dueMs <= target
-    ? `a resposta chega antes das ${label}`
-    : `o prazo (${formatClock(dueMs, now)}) é depois das ${label}; se não puder esperar, posso chamar um analista`;
+  return {
+    before: dueMs <= target,
+    label: min ? `${h}h${String(min).padStart(2, "0")}` : `${h}h`,
+  };
 }
 
 /** Subcategoria exibida no card ("Hardware › Notebook"), deduzida do texto do chamado. */

@@ -747,11 +747,36 @@ const priorityDot: Record<string, string> = {
   Média: "bg-[#0285F7]",
   Baixa: "bg-[#8E8E8E]",
 };
+/** Como o rascunho terminou, olhando as respostas seguintes do agente. */
+function draftOutcome(msgs: Msg[], from: number): string | undefined {
+  for (const m of msgs.slice(from + 1)) {
+    if (m.sender !== "agent") continue;
+    const t = traceOf(m.trace) as {
+      intent?: string;
+      ticket?: { id: string };
+      draft?: unknown;
+      done?: boolean;
+    };
+    if (t.intent === "cancel") return "Cancelado";
+    if (t.ticket && t.done) {
+      const verb = {
+        create: "Criado",
+        update: "Atualizado",
+        reopen: "Reaberto",
+      }[t.intent as "create"];
+      if (verb) return `${verb} · ${t.ticket.id}`;
+    }
+    // Um novo rascunho ou a edição tomou o lugar deste.
+    if (t.draft || t.intent === "edit") return "Substituído";
+  }
+  return undefined;
+}
 function DraftCard({
   draft,
   priority,
   due,
   active,
+  outcome,
   onConfirm,
   onEdit,
   onCancel,
@@ -762,6 +787,8 @@ function DraftCard({
   due?: number;
   active: boolean;
   shortcut?: string;
+  /** Selo do rascunho já encerrado: "Criado · INC-123", "Cancelado"... */
+  outcome?: string;
   onConfirm: () => void;
   onEdit: () => void;
   onCancel: () => void;
@@ -780,7 +807,7 @@ function DraftCard({
         <div className="text-[12.5px] text-[#5B6472]">
           {head} · Rascunho{" "}
           <span className="float-right text-[#946300]">
-            ● {active ? "Aguardando confirmação" : "Concluído ou cancelado"}
+            ● {active ? "Aguardando confirmação" : (outcome ?? "Encerrado")}
           </span>
         </div>
         <h3 className="mt-2 text-[18px] font-semibold leading-6">
@@ -1390,7 +1417,7 @@ function Employee({
                   </div>
                 </div>
               )}
-              {state?.messages.map((m) => {
+              {state?.messages.map((m, idx, all) => {
                 const trace = traceOf(m.trace),
                   draft = trace.draft as DraftView | null,
                   ticket = trace.ticket as TicketData | undefined;
@@ -1464,6 +1491,7 @@ function Employee({
                         priority={trace.priority}
                         due={trace.dueAt as number | undefined}
                         active={active}
+                        outcome={draftOutcome(all, idx)}
                         onConfirm={() => act("confirm")}
                         onEdit={() => act("edit")}
                         onCancel={() => act("cancel")}

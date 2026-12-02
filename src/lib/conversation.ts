@@ -255,7 +255,9 @@ async function transfer(
   const field = (name: string) =>
     t?.description.match(new RegExp(`^${name}: (.+?)\\.?$`, "m"))?.[1];
   const problem =
-    f.problem || (t ? field("Problema") || t.title : undefined) || undefined;
+    f.problem ||
+    (t ? field("Problema") || field("Pedido") || t.title : undefined) ||
+    undefined;
   const tried = f.tried.length
     ? f.tried.join("; ")
     : t
@@ -602,6 +604,7 @@ async function createFlow(
     if (owned) {
       facts = { ...facts, checked: true };
       const note2 = buildDescription({
+        type: facts.type,
         problem: facts.problem!,
         tried: facts.tried,
         os: facts.os,
@@ -714,6 +717,7 @@ async function createFlow(
   )
     title = cleanTitle(problem.split(/[.;]/)[0], 60);
   const description = buildDescription({
+    type,
     problem,
     tried: facts.tried,
     os: facts.os,
@@ -741,12 +745,18 @@ async function createFlow(
     body: (() => {
       const commit = commitmentNote(facts.deadline, dueMs);
       const due = formatDue(dueMs);
+      // Uma frase só: prioridade, até quando respondemos e como isso se compara ao prazo da pessoa.
+      const vs = commit
+        ? commit.before
+          ? `, antes do seu prazo das ${commit.label}`
+          : `, depois do seu prazo das ${commit.label}. Se não puder esperar, chamo um analista`
+        : "";
       if (lead)
-        return `${lead} Prioridade ${priority}, prazo até ${due}${commit ? ` (${commit})` : ""}. Confira antes de criar.`;
+        return `${lead} Prioridade ${priority}, resposta até ${due}${vs}. Confira antes de criar.`;
       if (priority === "Crítica")
         return `Isso afeta ${impact === "empresa" ? "toda a empresa" : "a equipe"} e é crítico: preparei o chamado com prioridade Crítica e prazo até ${due}. Ao confirmar, um analista é acionado na hora e recebe um resumo do caso.`;
       if (commit)
-        return `Coloquei prioridade ${priority.toLowerCase()} por causa do compromisso (${facts.deadline}): ${commit}. Confira antes de eu criar:`;
+        return `Prioridade ${priority}, resposta até ${due}${vs}. Confira antes de eu criar:`;
       return `Preparei um rascunho do chamado ${type === "INC" ? "(incidente)" : "(requisição)"} com prioridade ${priority} e prazo até ${due}. Confira os dados antes de criar.`;
     })(),
     draft,

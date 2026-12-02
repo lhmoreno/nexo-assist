@@ -174,10 +174,15 @@ const base: Scenario[] = [
               !/abrir chamado/i.test(t) &&
               /monitor/i.test(t),
             description:
-              /Problema:[\s\S]*Desde quando: ontem[\s\S]*Sistema operacional: Windows 11[\s\S]*Já tentou:[\s\S]*Afetados:[\s\S]*Compromisso:/,
+              /^Problema:[\s\S]*Desde quando: ontem[\s\S]*Sistema operacional: Windows 11[\s\S]*Afetados:/,
             priority: "Média",
           },
           says: ["prazo até"],
+          custom: (r) => {
+            const d = String(r.draft?.description);
+            if (/Já tentou|não informado|nada informado|Compromisso/.test(d))
+              throw new Error(`campo vazio na descrição: ${d}`);
+          },
         },
       },
     ],
@@ -667,6 +672,18 @@ const base: Scenario[] = [
             type: "REQ",
             category: "Acesso",
             priority: "Baixa",
+            description: /^Pedido: /,
+          },
+          custom: (r) => {
+            const d = String(r.draft?.description);
+            if (
+              /Problema:|Sistema operacional|Já tentou|Compromisso|não informado/.test(
+                d,
+              )
+            )
+              throw new Error(
+                `requisição com campo de incidente ou vazio: ${d}`,
+              );
           },
           maxLlmCalls: 1,
         },

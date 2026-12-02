@@ -173,7 +173,7 @@ function stems(text: string): Set<string> {
       /\n?(Desde quando|Já tentou|Sistema operacional|Compromisso|Prazo|Afetados|Atualização):[\s\S]*$/,
       "",
     )
-    .replace(/Problema:/g, " ");
+    .replace(/Problema:|Pedido:/g, " ");
   const out = new Set<string>();
   for (const w of core
     .normalize("NFD")
