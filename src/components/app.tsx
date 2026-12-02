@@ -227,9 +227,8 @@ function Login({ onLogin }: { onLogin: (u: User) => void }) {
         </div>
       </section>
       <section className="flex min-h-[620px] flex-col justify-between px-8 py-10 lg:min-h-screen lg:px-14">
-        <div className="self-end text-right text-[13px] text-[#5B6472]">
-          Problema para entrar?
-          <br />
+        <div className="self-end whitespace-nowrap text-right text-[13px] text-[#5B6472]">
+          Problema para entrar?{" "}
           <a href="tel:4000" className="font-semibold text-[#0069C7]">
             Ligue no ramal 4000
           </a>
@@ -817,9 +816,11 @@ function Shell({
 }) {
   return (
     <div className="flex min-h-screen bg-white">
-      <aside className="hidden h-screen w-[232px] shrink-0 flex-col border-r border-[#E6E8EC] bg-white px-[14px] pb-14 pt-5 md:flex">
-        <Logo />
-        <div className="mt-[38px] space-y-[2px]">
+      <aside className="hidden h-screen w-[232px] shrink-0 flex-col border-r border-[#E6E8EC] bg-white px-[14px] pb-4 pt-4 md:flex">
+        <div className="px-2">
+          <Logo />
+        </div>
+        <div className="mt-5 space-y-[2px]">
           <button
             onClick={() => onView("chat")}
             className={`flex h-9 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-[13.5px] ${view === "chat" ? "bg-[#0285F712] font-medium text-[#0069C7]" : "text-[#3D4656] hover:bg-[#F6F7F9]"}`}
@@ -1266,7 +1267,7 @@ function Analyst({
     tickets = detail?.tickets || [];
   return (
     <div className="flex h-screen bg-[#F6F7F9] text-[#1B2431]">
-      <aside className="hidden w-16 shrink-0 flex-col items-center gap-2 border-r border-[#E6E8EC] bg-[#F6F7F9] pb-14 pt-4 sm:flex">
+      <aside className="hidden w-16 shrink-0 flex-col items-center gap-2 border-r border-[#E6E8EC] bg-[#F6F7F9] pb-4 pt-4 sm:flex">
         <div className="flex size-10 items-center justify-center">
           <NexoMark size={24} />
         </div>
