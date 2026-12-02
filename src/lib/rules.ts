@@ -31,12 +31,16 @@ export function dueAt(start: Date, priority: Priority): Date {
 }
 export const CLOSED_STATUSES = ["Resolvido", "Fechado"];
 /** Aberto para o funcionário: ainda não resolvido nem fechado (inclui requisição aprovada). */
-export const isOpenStatus = (status: string) => !CLOSED_STATUSES.includes(status);
+export const isOpenStatus = (status: string) =>
+  !CLOSED_STATUSES.includes(status);
 /**
  * Prazo para o primeiro contato humano após uma transferência.
  * Crítica: 15 min corridos; demais: 2 h úteis.
  */
-export function handoffDueAt(priority: string | null | undefined, now = new Date()): Date {
+export function handoffDueAt(
+  priority: string | null | undefined,
+  now = new Date(),
+): Date {
   return priority === "Crítica"
     ? new Date(now.getTime() + 15 * 60000)
     : addBusinessHours(now, 2);
@@ -142,7 +146,7 @@ const synonyms: [RegExp, string][] = [
 function stems(text: string): Set<string> {
   const core = text
     .replace(
-      /\n?(Já tentou|Sistema operacional|Prazo|Afetados|Atualização):[\s\S]*$/,
+      /\n?(Desde quando|Já tentou|Sistema operacional|Compromisso|Prazo|Afetados|Atualização):[\s\S]*$/,
       "",
     )
     .replace(/Problema:/g, " ");
@@ -197,8 +201,10 @@ export function reopenCandidate(
     description: string;
     status: string;
     resolvedAt: number | null;
+    category?: string;
   }[],
   now = Date.now(),
+  category?: string,
 ): string | null {
   const a = stems(candidate);
   if (!a.size) return null;
@@ -209,8 +215,9 @@ export function reopenCandidate(
     const b = stems(t.title + " " + t.description);
     const common = [...a].filter((x) => b.has(x)).length;
     const score = common / Math.min(a.size, b.size || 1);
-    if (common >= 1 && score >= 0.6 && (!best || score > best.score))
-      best = { id: t.id, score };
+    const sameCategory = !!category && t.category === category;
+    const same = score >= 0.6 || (sameCategory && common >= 2 && score >= 0.4);
+    if (same && (!best || score > best.score)) best = { id: t.id, score };
   }
   return best?.id ?? null;
 }

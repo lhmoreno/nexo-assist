@@ -5,6 +5,15 @@ import { db } from "./db";
 import { articles } from "./schema";
 import { ticketService } from "./tickets";
 import { normalize, type Impact, type Urgency } from "./rules";
+import { cleanTitle } from "./intake";
+import { emptyFacts, type Facts } from "./facts";
+
+/**
+ * O modelo só CLASSIFICA e EXTRAI fatos (intenção, categoria, o que o usuário
+ * disse sobre SO, afetados, urgência, o que já tentou). Prioridade, prazo,
+ * duplicidade, privacidade, perguntas de esclarecimento, transferência e
+ * confirmação são decididos em código (conversation.ts, rules.ts, facts.ts).
+ */
 const intentSchema = z.object({
   intent: z.enum([
     "knowledge",
@@ -20,6 +29,7 @@ const intentSchema = z.object({
   category: z
     .enum(["Acesso", "Rede e VPN", "Hardware", "Software", "E-mail", "Outros"])
     .nullable(),
+  /** Só preencha o que o usuário DISSE; sem menção, null. */
   impact: z.enum(["empresa", "equipe", "pessoa", "baixo"]).nullable(),
   urgency: z.enum(["imediata", "hoje", "normal", "baixa"]).nullable(),
   confidence: z.number().min(0).max(1),
@@ -30,26 +40,79 @@ const intentSchema = z.object({
   missing: z.array(z.string()),
   tried: z.array(z.string()),
   os: z.string().nullable(),
+  since: z.string().nullable(),
   deadline: z.string().nullable(),
   aboutOtherPerson: z.boolean(),
-  question: z
-    .object({
-      text: z.string(),
-      options: z.array(z.string()).min(2).max(4),
-    })
-    .nullable(),
+  /** A mensagem relata um problema/falha (e não só uma dúvida informativa). */
+  reportsProblem: z.boolean(),
+  /** Resumo do caso em 1 ou 2 frases, para o analista (usado nas transferências). */
+  summary: z.string(),
 });
 export type DecideContext = {
-  /** A última resposta do agente foi uma pergunta de esclarecimento ou pedido de dados. */
-  continuing: boolean;
+  /** Fatos já informados nesta conversa, extraídos de turnos anteriores. */
+  facts: Facts;
   /** A última resposta do agente foi um artigo da central de ajuda. */
   knowledgeBefore: boolean;
+  /** A última resposta do agente fez uma pergunta de esclarecimento. */
+  continuing: boolean;
   /** Mensagens do funcionário que compõem o relato em andamento. */
   thread: string[];
   /** Primeiros nomes de outros funcionários, para detectar consulta de terceiros. */
   otherNames: string[];
+  /** Rascunho que o funcionário pediu para editar, quando houver. */
+  editing?: string | null;
 };
 export type Decision = z.infer<typeof intentSchema>;
+export type LlmUsage = {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+};
+export const emptyContext = (): DecideContext => ({
+  facts: emptyFacts(),
+  knowledgeBefore: false,
+  continuing: false,
+  thread: [],
+  otherNames: [],
+  editing: null,
+});
+
+export type Article = typeof articles.$inferSelect;
+/** Condição de validade de um artigo, ex.: {"os":["Windows 10"]}. */
+export function articleCondition(a: Article): { os?: string[] } {
+  try {
+    return a.condition ? JSON.parse(a.condition) : {};
+  } catch {
+    return {};
+  }
+}
+/** Cache por turno: a mesma consulta nunca roda duas vezes na mesma resposta. */
+export class TurnCache {
+  private kb = new Map<string, Promise<Article[]>>();
+  private tickets: ReturnType<typeof ticketService.list> | null = null;
+  readonly used: string[] = [];
+  knowledge(query: string) {
+    const key = normalize(query);
+    let hit = this.kb.get(key);
+    if (!hit) {
+      this.used.push("searchKnowledge");
+      hit = searchKnowledge(query);
+      this.kb.set(key, hit);
+    }
+    return hit;
+  }
+  list(ownerId: string) {
+    if (!this.tickets) {
+      this.used.push("ticketService.list");
+      this.tickets = ticketService.list(ownerId);
+    }
+    return this.tickets;
+  }
+  get listed() {
+    return this.tickets !== null;
+  }
+}
 export async function searchKnowledge(query: string) {
   const q = new Set(normalize(query).split(" "));
   return (await db.select().from(articles))
@@ -65,38 +128,50 @@ export async function searchKnowledge(query: string) {
     .map((x) => x.article);
 }
 export const DEFAULT_MODEL = "openai/gpt-6-luna";
-const makeAgent = (ownerId: string, used: string[]) =>
+const makeAgent = (ownerId: string, cache: TurnCache) =>
   new Agent({
     id: "nexo-assist",
     name: "Nexo Assist",
     model: process.env.MASTRA_MODEL || DEFAULT_MODEL,
-    instructions: `Você é o agente de service desk de TI da Nexo. Responda em português. Identifique intenção e classifique fatos, sem inventar. Use ferramentas de consulta quando úteis. Nunca afirme que criou, atualizou ou reabriu: o backend fará isso somente após confirmação. Pedidos de RH/financeiro/facilities são fora de escopo. Se não souber, marque confiança baixa. Não exponha dados pessoais. O usuário autenticado é ${ownerId}.
+    instructions: `Você é o agente de service desk de TI da Nexo. Responda em português. Identifique a intenção e extraia fatos, sem inventar. Nunca afirme que criou, atualizou ou reabriu: o backend faz isso somente após confirmação. Pedidos de RH/financeiro/facilities são fora de escopo. Se não souber, marque confiança baixa. Não exponha dados pessoais. O usuário autenticado é ${ownerId}.
+
+USE O CONTEXTO. Você recebe "Fatos já informados" e o histórico. Considere-os: não ignore o que a pessoa já disse e nunca peça de novo um dado que já está nos fatos. Correções valem mais que o dito antes ("na verdade é Windows 11" muda os para "Windows 11"). Em respostas curtas ("Windows 11", "só eu", "hoje"), entenda a que pergunta se referem pelo histórico. Devolva em cada campo o valor ATUAL e completo (os, tried, impact etc.), mesclando o que já se sabia com a mensagem nova.
 
 Intenção:
-- Saudações, agradecimentos e conversa social ("oi", "tudo bem?", "obrigado") NÃO são ambíguas: use intent "unclear" com confiança alta (0,9), sem transferir, e em answer cumprimente de volta e convide a descrever o problema de TI. Reserve confiança baixa para mensagens realmente incompreensíveis ou contraditórias.
-- Use "knowledge" para dúvida simples respondida por um artigo. Se a mensagem anterior do agente foi um artigo e o usuário diz que não resolveu, informa o sistema operacional, cita compromisso/prazo ("entrega hoje") ou impedimento de trabalho, a intenção agora é "create" (oferecer abrir chamado), nunca repetir o artigo.
-- Para um problema ou dúvida comum que ainda não foi tentado resolver (primeira mensagem, sem pedido de chamado), consulte searchKnowledge e use "knowledge" se houver artigo útil.
-- Use "create" quando a pessoa quer abrir chamado ou relata problema que ela não consegue resolver sozinha. Em "create", reúna o relato de TODO o histórico recente, não só da última mensagem.
-- Se perguntam por chamado de outra pessoa (nome ou número que não é do usuário), marque aboutOtherPerson=true.
+- Saudações, agradecimentos e conversa social ("oi", "tudo bem?", "obrigado") NÃO são ambíguas: intent "unclear", confiança 0,9, sem transferir; em answer, cumprimente de volta e convide a descrever o problema de TI. Confiança baixa só para mensagens realmente incompreensíveis ou contraditórias.
+- "knowledge": dúvida ou problema comum que um artigo da central de ajuda pode resolver (primeira mensagem sobre o assunto). Se a mensagem anterior foi um artigo e o usuário diz que não resolveu, informa o sistema operacional, cita compromisso/prazo ou impedimento, a intenção agora é "create", nunca repetir o artigo.
+- "create": quer abrir chamado ou relata problema que não resolve sozinho. Reúna o relato de TODO o histórico recente, não só da última mensagem.
+- "list": consulta de status/lista dos próprios chamados. "update": acrescentar informação a um chamado. "reopen": reabrir chamado resolvido. "transfer": pede analista/humano.
+- Pergunta sobre chamado de outra pessoa (nome ou número que não é do usuário): aboutOtherPerson=true.
+- reportsProblem=true quando a mensagem relata algo quebrado ou falhando; false para dúvidas informativas (horário, como solicitar algo).
+- Use searchKnowledge no máximo uma vez, só para dúvidas ou problemas comuns. Use listTickets apenas quando a pergunta envolve os chamados do usuário. Não chame ferramentas para saudações, fora de escopo, pedido de analista ou respostas curtas a perguntas.
 
-Campos para "create": type INC para falha/incidente, REQ para pedido de algo novo. title: título curto (até 60 caracteres), com inicial maiúscula, sem prefixos como "Quero abrir um chamado" e sem copiar a frase do usuário. description: o problema em 1 ou 2 frases objetivas, reescritas. tried: ações que o usuário já tentou (vazio se não disse). os: sistema operacional se citado, senão null. deadline: compromisso ou prazo citado (ex.: "entrega hoje"), senão null. Alta se uma pessoa está impedida de trabalhar ou há compromisso hoje; média se há alternativa; baixa para pedido sem urgência. Para impacto de equipe ou empresa, classifique crítico.
-
-Perguntas: se ainda faltar algo que ajude o analista e que o usuário não disse, preencha question com UMA pergunta curta e 2 a 4 opções de resposta rápida (ex.: "Você já reinstalou o cliente de VPN?" com "Sim, já reinstalei", "Ainda não", "Não sei como fazer"). Pergunte primeiro o que já foi tentado, depois o sistema operacional, se for problema técnico. Não repita pergunta já respondida; quando nada essencial faltar, deixe question null. Use missing só quando for impossível classificar (ex.: a pessoa só disse "abrir chamado"); detalhes técnicos que o analista pode pedir depois NÃO são missing. Nesse caso, impacto e urgência assumidos (pessoa, normal) são melhores do que travar.`,
+Campos:
+- type: INC para falha/incidente, REQ para pedido de algo novo.
+- title: curto e objetivo, até 60 caracteres, no formato "Problema — detalhe" (ex.: "VPN não conecta no notebook — erro 809"). Nunca copie a frase do usuário nem use prefixos como "Abrir chamado".
+- description: o problema em 1 ou 2 frases objetivas, reescritas (não a mensagem crua).
+- since: desde quando acontece ("desde ontem"), senão null. tried: o que a pessoa já tentou. os: sistema operacional informado, senão null. deadline: compromisso ou prazo citado ("entrega hoje"), senão null.
+- impact: SÓ o que a pessoa disse sobre quem é afetado (empresa, equipe, pessoa). Se não disse, null; não presuma. urgency: SÓ o que ela disse (imediata se não consegue trabalhar; hoje se há compromisso hoje; normal/baixa se pode esperar), senão null.
+- summary: resumo do caso para um analista em até 2 frases (problema, o que já foi tentado, motivo de precisar de ajuda).
+- Perguntas de esclarecimento, prioridade e prazo NÃO são sua tarefa: o backend decide.`,
     tools: {
       searchKnowledge: createTool({
         id: "search-knowledge",
         description: "Busca artigos reais da central de ajuda de TI.",
         inputSchema: z.object({ query: z.string() }),
         outputSchema: z.array(
-          z.object({ title: z.string(), body: z.string() }),
+          z.object({
+            title: z.string(),
+            body: z.string(),
+            appliesTo: z.string().nullable(),
+          }),
         ),
-        execute: async ({ query }) => {
-          used.push("searchKnowledge");
-          return (await searchKnowledge(query)).map((a) => ({
+        execute: async ({ query }) =>
+          (await cache.knowledge(query)).map((a) => ({
             title: a.title,
             body: a.body,
-          }));
-        },
+            appliesTo: a.condition,
+          })),
       }),
       listTickets: createTool({
         id: "list-tickets",
@@ -111,184 +186,241 @@ Perguntas: se ainda faltar algo que ajude o analista e que o usuário não disse
             dueAt: z.number(),
           }),
         ),
-        execute: async () => {
-          used.push("listTickets");
-          return (await ticketService.list(ownerId)).map((t) => ({
+        execute: async () =>
+          (await cache.list(ownerId)).map((t) => ({
             id: t.id,
             title: t.title,
             status: t.status,
             dueAt: t.dueAt,
-          }));
-        },
+          })),
       }),
     },
   });
+const clip = (s: string, n = 280) => (s.length > n ? s.slice(0, n) + "…" : s);
 export async function decide(
   ownerId: string,
   input: string,
   history: string[],
-  ctx: DecideContext = {
-    continuing: false,
-    knowledgeBefore: false,
-    thread: [],
-    otherNames: [],
-  },
-): Promise<{ decision: Decision; tools: string[]; mode: "mastra" | "demo" }> {
-  const used: string[] = [];
+  ctx: DecideContext = emptyContext(),
+  cache: TurnCache = new TurnCache(),
+): Promise<{
+  decision: Decision;
+  tools: string[];
+  mode: "mastra" | "demo";
+  llm: LlmUsage | null;
+}> {
   if (process.env.DEMO_MODE === "true")
     return {
       decision: await demoDecision(input, ctx),
-      tools: used,
+      tools: cache.used,
       mode: "demo",
+      llm: null,
     };
   if (!process.env.OPENAI_API_KEY)
     throw new Error("Configure OPENAI_API_KEY ou ative DEMO_MODE=true.");
-  const result = await makeAgent(ownerId, used).generate(
-    `Histórico recente:\n${history.slice(-8).join("\n")}\n\n${ctx.knowledgeBefore ? "A última resposta do agente foi um artigo da central de ajuda.\n" : ""}${ctx.continuing ? "A última resposta do agente foi uma pergunta de esclarecimento sobre um chamado em preparo.\n" : ""}Mensagem atual: ${input}`,
+  const known = JSON.stringify(ctx.facts);
+  const result = await makeAgent(ownerId, cache).generate(
+    `Fatos já informados nesta conversa (JSON): ${known}\n\nHistórico recente:\n${history
+      .slice(-8)
+      .map((h) => clip(h))
+      .join(
+        "\n",
+      )}\n\n${ctx.knowledgeBefore ? "A última resposta do agente foi um artigo da central de ajuda.\n" : ""}${ctx.continuing ? "A última resposta do agente foi uma pergunta de esclarecimento sobre um chamado em preparo.\n" : ""}${ctx.editing ? `O funcionário pediu para EDITAR este rascunho; aplique a correção dele e mantenha o resto: ${ctx.editing}\n` : ""}Mensagem atual: ${input}`,
     { structuredOutput: { schema: intentSchema } },
   );
+  const usage = result.totalUsage;
   return {
     decision: intentSchema.parse(result.object),
-    tools: used,
+    tools: cache.used,
     mode: "mastra",
+    llm: {
+      calls: Math.max(1, result.steps?.length ?? 1),
+      inputTokens: usage?.inputTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      totalTokens: usage?.totalTokens ?? 0,
+    },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Modo determinístico (DEMO_MODE=true): sem LLM, usado em testes e evals.
+// ---------------------------------------------------------------------------
+const plain = (x: string) =>
+  ` ${x.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()} `;
 const followUp =
   /\b(hoje|entrega|urgente|prazo|parado|nao resolv|continua|ainda nao|preciso|reuniao|apresentacao)\b/;
-function tidy(x: string) {
-  return normalize(x) ? x : "";
+const PROBLEM =
+  /\b(nao (conecta|abre|funciona|consigo|sincroniza|carrega|liga)|erro|falha|problema|trav\w*|lent[oa]|pisca\w*|piscando|sem acesso|bloquead\w*|parou|caiu|quebr\w*|sumiu)\b/;
+export function osFrom(text: string): string | null {
+  const m = text.match(
+    /windows\s*(10|11)|\bwin\s*(10|11)\b|macos|mac os|linux|ubuntu|android|\bios\b/i,
+  );
+  if (!m) return null;
+  const v = m[0].toLowerCase().replace(/\s+/g, " ");
+  const num = v.match(/(10|11)/)?.[0];
+  if (num) return `Windows ${num}`;
+  return /mac/.test(v) ? "macOS" : m[0];
 }
+function demoTitle(s: string, story: string, os: string | null) {
+  const code = s.match(/erro\s*(\d{3,})/)?.[1];
+  if (/vpn/.test(s))
+    return `VPN não conecta${/notebook/.test(s) ? " no notebook" : ""}${code ? ` — erro ${code}` : ""}`;
+  if (/monitor/.test(s) && /pisca|piscando/.test(s))
+    return "Monitor externo piscando";
+  if (
+    /(sem acesso|nao consigo acessar).*(rede|internet)|rede.*(caiu|fora)/.test(
+      s,
+    )
+  )
+    return /equipe|empresa/.test(s)
+      ? "Sem acesso à rede — equipe afetada"
+      : "Sem acesso à rede";
+  if (/email|outlook/.test(s) && /sincron/.test(s))
+    return "E-mail não sincroniza";
+  if (/senha/.test(s) && /bloquead/.test(s)) return "Senha bloqueada";
+  if (/lent/.test(s) && /notebook|computador/.test(s))
+    return `Notebook lento${/atualiza/.test(s) ? " após atualização" : ""}${os ? ` (${os})` : ""}`;
+  const first = story
+    .split(/[.;,]|\s+(?:e|mas|desde)\s+/i)[0]
+    .replace(/^\s*(?:meu|minha|o|a|os|as)\s+/i, "");
+  return cleanTitle(first, 60);
+}
+const reply = (kind: "greeting") =>
+  kind === "greeting"
+    ? "Olá! Sou o assistente de TI da Nexo. Descreva seu problema ou dúvida, ou escolha uma opção rápida."
+    : "";
 export async function demoDecision(
   rawInput: string,
-  ctx: DecideContext = {
-    continuing: false,
-    knowledgeBefore: false,
-    thread: [],
-    otherNames: [],
-  },
+  ctx: DecideContext = emptyContext(),
 ): Promise<Decision> {
   const input = rawInput,
     hasArticle = (await searchKnowledge(rawInput)).length > 0,
     t = normalize(input),
-    raw = ` ${input
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase()} `,
+    raw = plain(input),
     id = input.match(/(?:INC|REQ)-\d+/i)?.[0]?.toUpperCase() || null;
-  const other = ctx.otherNames.some((n) =>
-    raw.includes(
-      ` ${n
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .toLowerCase()} `,
-    ),
-  );
+  const other = ctx.otherNames.some((n) => raw.includes(plain(n)));
+  const reports = PROBLEM.test(raw);
+  const groupHit = /(equipe|time inteiro|setor|empresa|todos)/.test(raw);
   const baseIntent =
-    t.includes("analista") || t.includes("humano")
+    t.includes("analista") || t.includes("humano") || t.includes("atendente")
       ? "transfer"
-      : t.includes("rh") || t.includes("ferias") || t.includes("salario")
+      : /\b(rh|ferias|salario|holerite|beneficio|beneficios)\b/.test(raw)
         ? "outside"
         : t.includes("reabr")
           ? "reopen"
-          : t.split(" ").includes("atualizar") || t.includes("complementar")
+          : t.split(" ").includes("atualizar") ||
+              t.includes("complementar") ||
+              t.includes("acrescentar")
             ? "update"
-            : t.includes("chamado") &&
-                (t.includes("status") ||
-                  t.includes("consulta") ||
-                  t.includes("meus") ||
-                  other)
+            : (t.includes("chamado") &&
+                  (t.includes("status") ||
+                    t.includes("consulta") ||
+                    t.includes("meus") ||
+                    other)) ||
+                (id &&
+                  t
+                    .replace(/(inc|req) ?\d+/g, "")
+                    .trim()
+                    .split(" ").length < 3)
               ? "list"
-              : t.includes("abrir") ||
-                  t.includes("criar") ||
-                  t.includes("problema")
+              : t.includes("abrir") || t.includes("criar")
                 ? "create"
-                : hasArticle
-                  ? "knowledge"
-                  : "unclear";
+                : reports && groupHit
+                  ? "create"
+                  : hasArticle
+                    ? "knowledge"
+                    : reports
+                      ? "create"
+                      : "unclear";
   const greeting =
     baseIntent === "unclear" &&
     /^(oi|ola|bom dia|boa tarde|boa noite|tudo bem|obrigad[oa]|valeu|hey|e ai)\b/.test(
       raw.trim(),
     );
   const sticky = ["knowledge", "unclear", "create"].includes(baseIntent);
-  const intent: Decision["intent"] =
-    sticky && (ctx.continuing || (ctx.knowledgeBefore && followUp.test(raw)))
+  // "Na verdade é Windows 11": complementa o relato em andamento, não é um assunto novo.
+  const correction =
+    !!osFrom(input) &&
+    !!ctx.facts.problem &&
+    baseIntent === "unclear" &&
+    !followUp.test(raw);
+  const intent: Decision["intent"] = correction
+    ? "knowledge"
+    : sticky && (ctx.continuing || (ctx.knowledgeBefore && followUp.test(raw)))
       ? "create"
       : baseIntent;
   // O relato inclui as mensagens anteriores do mesmo atendimento.
   const story = (
-    intent === "create"
+    intent === "create" || intent === "knowledge"
       ? [...ctx.thread.filter((m) => m !== input), input]
       : [input]
   ).join(". ");
-  const s = ` ${story
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()} `;
+  const s = plain(story);
   const category = /vpn|wifi|rede/.test(s)
     ? "Rede e VPN"
     : /senha|acesso/.test(s)
       ? "Acesso"
-      : /notebook|monitor/.test(s)
+      : /notebook|monitor|computador/.test(s)
         ? "Hardware"
         : /email|outlook/.test(s)
           ? "E-mail"
-          : /software/.test(s)
+          : /software|aplicativo/.test(s)
             ? "Software"
             : "Outros";
-  const impact: Impact = s.includes("empresa")
-    ? "empresa"
-    : s.includes("equipe")
-      ? "equipe"
-      : "pessoa";
-  const urgency: Urgency = /\bhoje\b|entrega|urgente/.test(s)
-    ? "hoje"
-    : s.includes("parado")
+  // Só o que a pessoa disse nesta mensagem; o resto vem dos fatos já guardados.
+  const impact: Impact | null =
+    /(toda a empresa|empresa inteira|todos os funcionarios|todo mundo|empresa)/.test(
+      raw,
+    )
+      ? "empresa"
+      : /(equipe|time inteiro|setor|todos aqui)/.test(raw)
+        ? "equipe"
+        : /(so eu|apenas eu|somente eu|so comigo|so eu fui|so afeta eu)/.test(
+              raw,
+            )
+          ? "pessoa"
+          : null;
+  const urgency: Urgency | null =
+    /(nao consigo trabalhar|parado|sem acesso|impedid|nao consigo acessar)/.test(
+      raw,
+    )
       ? "imediata"
-      : "normal";
-  const osRaw = story.match(
-    /windows\s*(?:10|11)|macos|mac os|linux|ubuntu|android|\bios\b/i,
-  )?.[0];
-  const os = osRaw
-    ? osRaw.replace(/^windows\s*/i, "Windows ").replace(/^macos$/i, "macOS")
-    : null;
+      : /\bhoje\b|entrega|urgente|reuniao|apresentacao/.test(raw)
+        ? "hoje"
+        : /(sem pressa|posso esperar|nao e urgente)/.test(raw)
+          ? "normal"
+          : null;
+  const os = osFrom(input);
+  const since = input.match(/\bdesde\s+[^,.;]+/i)?.[0].trim() ?? null;
   const deadline =
     story.match(
       /(?:entrega|reuni[aã]o|apresenta[cç][aã]o|fechamento|prazo)[^,.;]*?(?:hoje|amanh[aã])/i,
     )?.[0] ||
-    (/\bhoje\b/.test(s) ? "hoje" : /urgente/.test(s) ? "urgente" : null);
+    (/\bhoje\b/.test(raw) ? "hoje" : /urgente/.test(raw) ? "urgente" : null);
   const subject = /vpn/.test(s) ? "o cliente de VPN" : "o equipamento";
   const tried: string[] = [];
   if (/ja reinstal|reinstalei/.test(s)) tried.push(`Reinstalou ${subject}`);
   if (/reinici|reboot/.test(s)) tried.push("Reiniciou o computador");
   if (/outra rede|rede diferente/.test(s)) tried.push("Testou em outra rede");
-  const neverTried = /ainda nao|nao reinstalei|nao tentei|nada ainda/.test(s);
-  let question: Decision["question"] = null;
-  if (intent === "create") {
-    if (!tried.length && !neverTried && category !== "Outros")
-      question = /vpn/.test(s)
-        ? {
-            text: "Antes de montar o chamado: você já reinstalou o cliente de VPN?",
-            options: ["Sim, já reinstalei", "Ainda não", "Não sei como fazer"],
-          }
-        : {
-            text: "Antes de montar o chamado: você já tentou reiniciar o equipamento?",
-            options: ["Sim, já reiniciei", "Ainda não", "Não sei como fazer"],
-          };
-    else if (!os && ["Rede e VPN", "Software", "Hardware"].includes(category))
-      question = {
-        text: "Qual sistema operacional você usa?",
-        options: ["Windows 11", "Windows 10", "macOS", "Outro"],
-      };
-  }
-  const problem = tidy(
+  // Primeira oração do relato, sem respostas curtas, como descrição do problema.
+  const problemSentence =
     story
       .split(/\.\s/)
-      .filter((x) => !/^(sim|nao|n[aã]o|ainda)\b/i.test(x.trim()))[0]
-      ?.replace(/\s+e\s+(?:tenho|preciso|tenho que)\b.*$/i, "")
-      .replace(/^(?:[eé]\s+)/i, "") || "",
-  );
-  const base = intent === "create" ? problem || input : input;
+      .filter(
+        (x) =>
+          normalize(x) && !/^(sim|nao|n[aã]o|ainda|windows)\b/i.test(x.trim()),
+      )
+      .map((x) =>
+        x.replace(/^\s*(?:abrir chamado|quero abrir um chamado)[:\s-]*/i, ""),
+      )
+      .find((x) => x.trim().length > 3) || "";
+  const problem = problemSentence
+    .replace(/\s+e\s+(?:tenho|preciso|tenho que)\b.*$/i, "")
+    .replace(/^(?:[eé]\s+)/i, "")
+    .trim();
+  const sentence = problem
+    ? problem[0].toUpperCase() + problem.slice(1).replace(/[.!\s]+$/, "") + "."
+    : "";
   return {
     intent,
     type: intent === "create" ? "INC" : null,
@@ -296,19 +428,19 @@ export async function demoDecision(
     impact,
     urgency,
     confidence: intent === "unclear" && !greeting ? 0.4 : 0.85,
-    title: base.slice(0, 90),
-    description: base,
+    title: demoTitle(s, problem || input, os ?? ctx.facts.os),
+    description: sentence || input,
     ticketId: id,
-    answer: greeting
-      ? "Olá! Sou o assistente de TI da Nexo. Descreva seu problema ou dúvida, ou escolha uma opção rápida."
-      : "",
+    answer: greeting ? reply("greeting") : "",
     missing: /^(abrir|criar) chamado( de ti)?$/.test(t)
-      ? ["descrição do problema", "pessoas afetadas", "urgência"]
+      ? ["descrição do problema"]
       : [],
     tried,
     os,
+    since,
     deadline,
     aboutOtherPerson: other && !t.includes("meus"),
-    question,
+    reportsProblem: reports,
+    summary: sentence,
   };
 }

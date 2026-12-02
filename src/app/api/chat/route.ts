@@ -3,7 +3,15 @@ import { z } from "zod";
 import { blockBots, noStore, requireUser } from "@/lib/auth";
 import { conversationState, handleChat } from "@/lib/conversation";
 const body = z.object({
-  action: z.enum(["send", "confirm", "cancel", "select", "transfer", "new"]),
+  action: z.enum([
+    "send",
+    "confirm",
+    "cancel",
+    "edit",
+    "select",
+    "transfer",
+    "new",
+  ]),
   text: z.string().optional(),
   ticketId: z.string().optional(),
 });
