@@ -29,7 +29,15 @@ export type Check = {
   custom?: (r: Reply, w: World) => void | Promise<void>;
 };
 /** Custo acumulado das chamadas ao modelo durante a execução. */
-export const stats = { turns: 0, llmTurns: 0, calls: 0, tokens: 0, ms: 0 };
+export const stats = {
+  turns: 0,
+  llmTurns: 0,
+  calls: 0,
+  tokens: 0,
+  input: 0,
+  output: 0,
+  ms: 0,
+};
 export type Step = {
   say?: string;
   action?: "confirm" | "cancel" | "edit" | "transfer" | { select: string };
@@ -158,6 +166,8 @@ export async function runScenario(
       stats.llmTurns++;
       stats.calls += trace.llm.calls;
       stats.tokens += trace.llm.totalTokens;
+      stats.input += trace.llm.inputTokens;
+      stats.output += trace.llm.outputTokens;
     }
     const e = step.expect;
     const bad = (m: string) =>

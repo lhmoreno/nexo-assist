@@ -25,6 +25,7 @@ pnpm dev                     # http://localhost:3000
 | `DATABASE_URL`, `DATABASE_AUTH_TOKEN`               | Arquivo SQLite local (padrão `./data/nexo.sqlite`) ou URL libSQL do Turso (`libsql://...`, com o token). A integração Turso da Vercel injeta `TURSO_DATABASE_URL` e `TURSO_AUTH_TOKEN`, também aceitos. |
 | `DAILY_MESSAGE_LIMIT`, `GLOBAL_DAILY_MESSAGE_LIMIT` | Tetos de mensagens por 24 h, por usuário (100) e total (1000), para proteger a chave do modelo.                                                                                                         |     |
 | `LEGACY_FAILURE_RATE`, `LEGACY_DELAY_MS`            | Simulam indisponibilidade e lentidão do sistema de chamados legado.                                                                                                                                     |
+| `LEGACY_RETRIES`, `LEGACY_BACKOFF_MS`               | Repetições (padrão 3) e espera inicial (250 ms, dobra a cada tentativa) quando o legado fica indisponível.                                                                                              |
 
 Logins de exemplo (qualquer senha não vazia):
 
@@ -36,7 +37,9 @@ Logins de exemplo (qualquer senha não vazia):
 
 Há outros funcionários no seed (Carla, Diego, Elisa, Fábio, Gabriela). Para reiniciar os dados, pare o app, apague `data/nexo.sqlite` e rode `pnpm setup`. Conversas, chamados e o estado de cada conversa ficam no SQLite e sobrevivem a reinícios (no banco local ou no Turso).
 
-Roteiro rápido para avaliar (como Ana): "Minha VPN não conecta" → artigo da central de ajuda; "é Windows 11 e tenho entrega hoje" → o agente oferece abrir chamado e pergunta o que já foi tentado; responda pelos botões, confira o rascunho (tipo, prioridade, prazo) e confirme. Depois pergunte "Qual o status do chamado do Bruno Lima?" (recusa) e peça um analista; entre como João para ver o resumo e assumir.
+Roteiro rápido para avaliar (como Ana): "Meu notebook não conecta na VPN desde ontem, erro 809" → o artigo vale só para Windows 10, então o agente pergunta o sistema operacional; responda **Windows 11** → ele segue para o chamado e pergunta quem é afetado, a urgência e o que já foi tentado (só o que você ainda não disse); confira o rascunho (título, descrição, prioridade, prazo), use **Editar** se quiser ajustar e confirme. Depois pergunte "Qual o status do chamado do Bruno Lima?" (recusa), selecione o INC-20311 (vencido: o agente avisa há quanto tempo e oferece analista) e peça um analista; entre como João para ver o resumo e assumir.
+
+Testes e avaliação: `pnpm test` (61 testes), `pnpm evals` (18 cenários de conversa, sem LLM) e `pnpm evals --llm` (os mesmos cenários contra o modelo real; usa `OPENAI_API_KEY`).
 
 ## Telas
 
@@ -56,13 +59,17 @@ Capturas reais do servidor com o LLM ativo. A interface segue o protótipo do Pe
 ```text
 src/components/          Interface: login, chat, cards, decisões e console do analista
 src/app/api/             Rotas finas: sessão, chat, analista, métricas
-src/lib/agent.ts         Agente Mastra, ferramentas de consulta e saída estruturada (Zod)
-src/lib/conversation.ts  Orquestração: estados da conversa, rascunho, confirmação, transferência
+src/lib/agent.ts         Agente Mastra, ferramentas de consulta, saída estruturada (Zod) e modo determinístico
+src/lib/facts.ts         Fatos já informados (SO, afetados, urgência...) e a próxima pergunta, em código
+src/lib/conversation.ts  Orquestração: estados da conversa, fluxos, rascunho, confirmação, transferência
 src/lib/intake.ts        Título, descrição estruturada e formatação de prazo do chamado
 src/lib/rules.ts         Prioridade, SLA, duplicidade, reabertura (funções puras)
 src/lib/tickets.ts       Serviço de chamados simulado (o "legado"), independente do agente
 src/lib/db.ts, schema.ts libSQL (arquivo ou Turso) + Drizzle ORM
-scripts/seed.ts          Funcionários, chamados em vários estados e 8 artigos
+src/lib/seed-data.ts     Funcionários, chamados em todos os estados do Anexo B, 8 artigos e conversas de exemplo
+scripts/seed.ts          Roda o seed no banco configurado
+evals/                   Cenários de conversa (scenarios.ts) e o executor (harness.ts)
+scripts/evals.ts         `pnpm evals`
 ```
 
 Decisões:
@@ -74,34 +81,39 @@ Decisões:
 
 ## Como o agente decide o que fazer
 
-A cada mensagem de texto, `handleChat` monta o contexto (últimas 8 mensagens e o relato em andamento) e faz **uma** chamada ao agente Mastra, com saída estruturada validada por Zod. O agente pode usar duas ferramentas tipadas: `searchKnowledge` (central de ajuda) e `listTickets` (somente chamados do usuário autenticado). Confirmar, cancelar, selecionar chamado e "falar com analista" são botões e não chamam o modelo.
+**O modelo extrai fatos; o código decide.** A cada mensagem de texto, `handleChat` monta o contexto (últimas 8 mensagens, os **fatos já informados** e o relato em andamento) e faz, no máximo, **uma** chamada ao agente Mastra, com saída estruturada validada por Zod. O modelo devolve a intenção e o que a pessoa **disse** (sistema operacional, quem é afetado, urgência, o que já tentou, desde quando, compromisso) mais um título e uma descrição reescritos. Ele nunca escolhe a próxima pergunta, a prioridade, o prazo nem executa nada.
+
+Os fatos ficam no `trace` de cada resposta e são devolvidos ao modelo no turno seguinte. Por isso uma correção ("na verdade é Windows 11") vale mais que o dito antes, e nada já respondido é perguntado de novo. As respostas às **opções rápidas** (Windows 10/11, Só eu/Minha equipe/Toda a empresa, urgência, "Sim, já reiniciei") são interpretadas em código, sem gastar chamada ao modelo.
+
+O agente Mastra tem duas ferramentas tipadas: `searchKnowledge` (central de ajuda) e `listTickets` (só os chamados do usuário autenticado). Um cache por resposta garante que cada uma rode no máximo uma vez, quem quer que a peça (o modelo ou o backend). Confirmar, editar, cancelar, selecionar chamado e "falar com analista" são botões e não chamam o modelo.
 
 Com a decisão em mãos, o backend segue esta ordem:
 
-1. **Transferência pedida** → resumo ao analista e agente pausado.
-2. **Fora de TI** (RH, financeiro, facilities) → redireciona.
-3. **Chamado de outra pessoa** (nome ou número que não é do usuário) → "Só posso informar chamados abertos por você."
-4. **Confiança baixa** (< 0,55) → transfere ao analista com resumo.
-5. **Consulta** → lista os chamados do usuário, com status e prazo; chamado vencido oferece/faz transferência.
-6. **Dúvida** → resposta da central de ajuda, com a fonte. Se o usuário volta dizendo que não resolveu, informa o sistema operacional ou cita um prazo (caso do Anexo B: Windows 11), a intenção passa a ser abrir chamado.
-7. **Abertura** → até duas perguntas com opções rápidas (o que já tentou, sistema operacional) e depois o rascunho: tipo INC/REQ, categoria, prioridade e prazo calculados no backend, título curto e descrição estruturada (problema, o que já tentou, SO, prazo, afetados). Se há chamado aberto do mesmo problema, o rascunho é uma **atualização**, não um novo chamado.
-8. **Atualizar/reabrir** → exige chamado do próprio usuário; reabertura só até 7 dias após a resolução.
+1. **Privacidade primeiro, sem LLM.** Pedido sobre chamado de outra pessoa (número que não é do usuário, ou nome de colega com "status/consultar/ver") → "Só posso informar chamados abertos por você." sem listar os chamados do próprio usuário.
+2. **Atalhos** de opções rápidas ("Não, obrigado", "Adicionar informação", "Reabrir o INC-…") e respostas às perguntas pendentes, em código.
+3. **Transferência pedida** → resumo ao analista e agente pausado.
+4. **Fora de TI** (RH, financeiro, facilities) → redireciona, sem consultar nada.
+5. **Confiança baixa** (< 0,55) → transfere ao analista com resumo (saudações não entram aqui).
+6. **Consulta** → lista só os chamados abertos e os resolvidos reabríveis (≤ 7 dias), com contagens que batem com a lista ("3 chamados abertos (1 em andamento, 1 vencido)"). Selecionar um chamado **vencido** diz que venceu, há quanto tempo, e oferece _Falar com um analista / Adicionar informação / Não, obrigado_; só transfere se a pessoa pedir.
+7. **Dúvida** → antes de responder, se a mensagem relata um problema, procura chamado aberto sobre o mesmo assunto (e o menciona) ou resolvido há menos de 7 dias (oferece reabrir). Depois responde com o artigo e a fonte. **Artigos têm condição de validade** (`articles.condition`): o de erro 809 vale só para Windows 10, então o agente pergunta o SO com opções rápidas, e no Windows 11 segue direto para o chamado.
+8. **Abertura** → pergunta, uma por vez e só o que falta: quem é afetado, urgência, sistema operacional e o que já tentou (equipe/empresa afetada pula as opcionais e vira chamado crítico). O rascunho tem título curto, descrição estruturada (problema, desde quando, SO, já tentou, afetados, compromisso), categoria, **prioridade e prazo sempre preenchidos** e três ações: Confirmar, Editar, Cancelar. Se há chamado aberto do mesmo problema, o rascunho é uma **atualização**; se foi resolvido há até 7 dias, uma **reabertura**; acima disso, chamado novo.
+9. **Atualizar/reabrir** → exige chamado do próprio usuário; atualizar um chamado vencido avisa o vencimento e oferece o analista.
 
-Prioridade (Anexo A): impacto de equipe/empresa → Crítica (1 h corrida, plantão 24 h, transfere na confirmação); compromisso hoje ou pessoa impedida → Alta (4 h úteis); alternativa disponível → Média (3 dias úteis); pedido sem urgência → Baixa (5 dias úteis). Horário útil: segunda a sexta, 8h–18h.
+Prioridade (Anexo A): impacto de equipe/empresa → Crítica (1 h corrida, plantão 24 h, transfere na confirmação com resumo); compromisso hoje ou pessoa impedida → Alta (4 h úteis); alternativa disponível → Média (30 h úteis); pedido sem urgência → Baixa (50 h úteis). Horário útil: segunda a sexta, 8h–18h. O primeiro contato humano após uma transferência é prometido em 15 min (crítico) ou 2 h úteis.
 
 ### Transparência
 
-Cada resposta do agente grava em `messages.trace` o que ele entendeu (intenção, tipo, categoria, impacto, urgência), o que fez (ferramentas, resultados, regras aplicadas), a confiança, a justificativa objetiva, o tempo e os erros. Acima da resposta aparecem as ações em linguagem simples ("consultou seus chamados", "classificou a prioridade") e o botão **Detalhes** expande o registro completo. Não é o raciocínio interno do modelo, é um registro do que o sistema decidiu. A confiança é uma estimativa do modelo, não uma probabilidade calibrada.
+Cada resposta do agente grava em `messages.trace` o que ele entendeu (intenção, tipo, categoria, impacto, urgência), o que fez (ferramentas, resultados, regras aplicadas), a confiança, a justificativa objetiva, o tempo, os erros e o **custo em LLM** (chamadas e tokens de entrada/saída, ou "decidido por regras" quando nenhuma chamada foi feita). Acima da resposta aparecem as ações em linguagem simples ("consultou seus chamados", "classificou a prioridade") e o botão **Detalhes** expande o registro completo. Não é o raciocínio interno do modelo, é um registro do que o sistema decidiu. A confiança é uma estimativa do modelo, não uma probabilidade calibrada.
 
 ### Transferência
 
-O resumo vai como mensagem de sistema visível **só no console do analista**: motivo, chamado relacionado (se existir), problema descrito pelo funcionário (não o pedido de transferência), prioridade (só se já foi classificada) e o que já foi tentado. Enquanto a conversa está com um analista, mensagens do funcionário continuam no chat e o agente não responde.
+O resumo vai como mensagem de sistema visível **só no console do analista**, fixado no topo da conversa: um parágrafo do caso (o modelo o escreve; sem modelo, é montado dos fatos), motivo, chamado relacionado, problema, prioridade, o que já foi tentado e até quando o funcionário foi prometido contato. Enquanto a conversa está com um analista, mensagens do funcionário continuam no chat, o agente não responde e o funcionário vê um aviso ("Um analista vai falar com você até HH:MM").
 
 ## Como garanti a qualidade das decisões
 
-- **Regras em código, com testes.** Vitest cobre prioridade e SLA (incluindo fim de semana), duplicidade (mesmo problema com outras palavras, problemas diferentes, chamado encerrado), reabertura em 7 dias, métricas, e os fluxos completos: criação só após confirmação, idempotência, privacidade entre usuários, transferência e pausa, limite de 30 mensagens, indisponibilidade do legado, pergunta ambígua, jornada do Anexo B (artigo → perguntas → rascunho → chamado), recusa de chamado alheio e conteúdo do resumo. Cada execução usa um SQLite isolado.
-- **LLM exercitado com chave real.** Os testes automatizados usam o modo demo (determinístico) para serem repetíveis e gratuitos. O caminho com LLM (`DEMO_MODE=false`, `openai/gpt-6-luna`) foi percorrido manualmente nos casos do enunciado: artigo, "é Windows 11 e tenho entrega hoje", perguntas com opções, rascunho com tipo/prioridade/prazo, confirmação, recusa de chamado de outro funcionário, fora de escopo e transferência. Não há ainda uma suíte automatizada de avaliação do modelo (ver próximos passos).
-- **Falhas previsíveis viram mensagens, não exceções.** Erro do legado ou do modelo gera resposta clara, preserva o rascunho e registra o erro no trace; nada é alterado sem confirmação.
+- **Regras em código, com testes.** `pnpm test` roda 61 testes: prioridade e SLA (horas úteis, fim de semana, crítica de 1 h), duplicidade, reabertura em 7 dias, vencimento, a ordem das perguntas do agente e a interpretação das opções rápidas, métricas, e os fluxos completos: criação só após confirmação, idempotência, privacidade entre usuários, transferência e pausa, limite de 30 mensagens e teto diário, indisponibilidade do legado com retry e recuperação. Cada execução usa um SQLite isolado.
+- **Evals de conversa.** `evals/scenarios.ts` tem 18 cenários sobre o seed do Anexo B: artigo condicionado ao SO, correção "na verdade é Windows 11", chamado já aberto (e vencido), duplicidade, título e descrição gerados, vencido ao selecionar e ao atualizar, caso crítico com resumo, privacidade, contagens consistentes, reabertura em ≤ 7 e > 7 dias, fora de escopo, saudação, dúvida pura sem consultar chamados, agente pausado durante o atendimento humano e edição de rascunho. `pnpm evals` roda sem LLM (também dentro do `pnpm test`); `pnpm evals --llm` roda o mesmo contra `openai/gpt-6-luna` e imprime o custo. Os dois modos passam 18/18. Os evals pegaram erros reais do prompt (o modelo ignorava a regra de mencionar o chamado aberto antes do artigo; o resumo da transferência ficava com a última mensagem em vez do problema).
+- **Falhas previsíveis viram mensagens, não exceções.** O legado indisponível é repetido com backoff exponencial (3 vezes, 250 ms dobrando); se persistir, a resposta é clara, o rascunho é preservado e o erro vai ao trace. Nada é alterado sem confirmação.
 - Validação local: `pnpm typecheck && pnpm lint && pnpm test && pnpm build`.
 
 ## Segurança e privacidade
@@ -115,7 +127,9 @@ O resumo vai como mensagem de sistema visível **só no console do analista**: m
 
 Padrão `openai/gpt-6-luna`, configurável por `MASTRA_MODEL`. Escolhi um modelo pequeno porque a tarefa é classificação com ferramentas e saída estruturada, em que latência e custo pesam mais que raciocínio longo. Ele substitui o `gpt-4.1-mini`, que a [página de depreciações da OpenAI](https://developers.openai.com/api/docs/deprecations) marca como deprecated (desligamento em 14/01/2027) com o `gpt-6-luna` como sucessor. Preço consultado em novembro de 2026: US$ 0,10 por 1 milhão de tokens de entrada e US$ 0,50 de saída, valor sujeito a mudança.
 
-Uso consciente: no máximo **uma chamada ao modelo por mensagem de texto**, contexto limitado a 8 mensagens, nenhuma chamada em confirmações, seleções e transferências explícitas, consultas de chamado e busca de artigos feitas localmente, e limite de 30 mensagens por sessão.
+Uso consciente: no máximo **uma chamada ao modelo por mensagem de texto** (1,3 em média, contando a etapa de estruturação), contexto limitado a 8 mensagens, nenhuma chamada em confirmações, edições, seleções, transferências explícitas, respostas às opções rápidas e pedidos de dados de outra pessoa; central de ajuda e chamados consultados no máximo uma vez por resposta, e só quando a mensagem pede; limite de 30 mensagens por sessão.
+
+Custo medido nos evals com o modelo real (37 respostas em 18 conversas): 17 usaram o modelo, com cerca de 1.700 tokens de entrada e 370 de saída cada (US$ 0,00036), ou **US$ 0,00016 por resposta em média**. Uma conversa típica de 7 respostas custa perto de US$ 0,001; a latência média foi de 1,8 s por resposta.
 
 ## Principais trade-offs
 
@@ -123,14 +137,15 @@ Uso consciente: no máximo **uma chamada ao modelo por mensagem de texto**, cont
 - **SQLite/libSQL.** Local, o arquivo SQLite roda com poucos comandos; em produção, o mesmo código usa Turso. O driver libSQL é assíncrono, o que custou reescrever o acesso a dados, mas elimina a diferença entre ambientes. O esquema é criado em tempo de execução (`CREATE TABLE IF NOT EXISTS`), sem sistema de migrações.
 - **Busca da central de ajuda por palavras-chave**, sem embeddings. Suficiente para 8 artigos; limitada para sinônimos.
 - **Duplicidade lexical** (radicais e sinônimos comuns), não semântica.
-- **Perguntas dependem do modelo**: o backend limita a duas por relato e nunca bloqueia o rascunho por falta de detalhe técnico, para não frustrar o funcionário.
+- **Perguntas em código, não no modelo.** Ordem fixa (afetados, urgência, SO, tentativas), pulando o que já foi dito. É previsível e testável, mas menos flexível que um modelo escolhendo a pergunta; quando o modelo erra ao extrair um fato, a pessoa ainda pode corrigir por texto.
+- **Resumo da transferência sem modelo** quando o modo demo está ativo: montado dos fatos, com menos nuance.
 - **Limites de uso simples**: tetos diários por usuário e globais, contados no banco, e sem limite de taxa por IP nem auditoria além do trace por mensagem.
 
 ## O que faria com mais tempo
 
-- Suíte de avaliação do agente com conversas reais anonimizadas (acerto de intenção, tipo, prioridade e duplicidade), executada em CI contra o modelo, e calibração da confiança.
+- Ampliar os evals com conversas reais anonimizadas, rodá-los em CI contra o modelo (hoje são manuais com `--llm`) e calibrar a confiança.
 - Busca semântica na central de ajuda e detecção de duplicidade por embeddings.
-- Streaming de respostas e WebSocket/SSE no lugar do polling.
+- Streaming de progresso e do texto da resposta e WebSocket/SSE no lugar do polling.
 - Banco gerenciado (Postgres) e SSO; limite de taxa por usuário e orçamento de tokens.
 - Métricas de SLA e de resolução sem fila no console do analista.
 

@@ -37,10 +37,14 @@ async function main() {
   }
   w.cleanup();
   console.log(`\n${picked.length - failed}/${picked.length} cenários passaram`);
-  if (llm && stats.llmTurns)
+  if (llm && stats.llmTurns) {
+    const per = (n: number) => Math.round(n / stats.llmTurns);
+    // Preço de referência do README: US$ 0,10 / 1 M de entrada, US$ 0,50 / 1 M de saída.
+    const usd = (stats.input * 0.1 + stats.output * 0.5) / 1e6;
     console.log(
-      `Custo: ${stats.turns} respostas, ${stats.llmTurns} com modelo · ${(stats.calls / stats.llmTurns).toFixed(1)} chamadas e ${Math.round(stats.tokens / stats.llmTurns)} tokens por resposta · ${Math.round(stats.ms / stats.turns)} ms por resposta`,
+      `Custo: ${stats.turns} respostas, ${stats.llmTurns} com modelo · ${(stats.calls / stats.llmTurns).toFixed(1)} chamadas, ${per(stats.input)} tokens de entrada e ${per(stats.output)} de saída por resposta com modelo · US$ ${(usd / stats.turns).toFixed(5)} por resposta (média geral) · ${Math.round(stats.ms / stats.turns)} ms por resposta`,
     );
+  }
   process.exit(failed ? 1 : 0);
 }
 main();
