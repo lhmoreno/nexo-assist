@@ -535,7 +535,7 @@ async function createFlow(
   /** Abertura do corpo quando o rascunho é refeito a partir de uma correção. */
   lead?: string,
 ): Promise<Out> {
-  const { userId, c, cache } = turn;
+  const { c } = turn;
   const base = { intent: "create", rules: [] as string[], confidence: 1 };
   if (!facts.problem || facts.problem.length < 10)
     return {
@@ -717,7 +717,7 @@ async function knowledgeFlow(
   facts: Facts,
   d: Decision | null,
 ): Promise<Out> {
-  const { userId, cache } = turn;
+  const { cache } = turn;
   const query = facts.problem || turn.text;
   // 1) Já existe chamado sobre isso? (só para relatos de problema, uma vez por conversa)
   if (!facts.checked && (d?.reportsProblem ?? false)) {
@@ -832,7 +832,7 @@ async function ticketAction(
   facts: Facts,
   d: Decision,
 ): Promise<Out> {
-  const { userId, c, cache } = turn;
+  const { c } = turn;
   const intent = d.intent as "update" | "reopen";
   const owned = (await safeList(turn)) ?? [];
   const pool = owned.filter((t) =>
