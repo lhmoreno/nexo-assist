@@ -1348,7 +1348,7 @@ function Employee({
                   Carregando conversa...
                 </p>
               )}
-              {state?.messages.length === 0 && (
+              {state?.messages.length === 0 && !pendingText && (
                 <div className="mx-auto max-w-[600px] pt-16">
                   <div className="font-display text-[32px]">
                     Como posso ajudar, {user.name.split(" ")[0]}?
