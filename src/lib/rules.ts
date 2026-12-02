@@ -8,7 +8,9 @@ export function priorityFor(
 ): Priority {
   if (impact === "empresa" || impact === "equipe") return "Crítica";
   if (urgency === "imediata" || urgency === "hoje") return "Alta";
-  if (type === "REQ" && urgency === "baixa") return "Baixa";
+  // Pedido sem urgência declarada é Baixa; incidente com alternativa é Média.
+  if (type === "REQ" && (urgency === "baixa" || urgency === "normal"))
+    return "Baixa";
   return "Média";
 }
 export function addBusinessHours(date: Date, hours: number): Date {
@@ -54,6 +56,20 @@ export function humanElapsed(ms: number): string {
   const h = Math.round(min / 60);
   if (h < 48) return `${h} h`;
   return `${Math.round(h / 24)} dias`;
+}
+/**
+ * Base do prazo (Anexo A): o prazo vale para a primeira resposta e para cada
+ * atualização, então corre a partir da ÚLTIMA atividade do chamado — a abertura
+ * enquanto ninguém atualizou, depois cada atualização ou reabertura. Transferir
+ * para um analista não reinicia o prazo (senão escalar um chamado vencido o
+ * "des-venceria").
+ */
+export function slaDue(
+  createdAt: number,
+  updatedAt: number,
+  priority: Priority,
+): number {
+  return dueAt(new Date(Math.max(createdAt, updatedAt)), priority).getTime();
 }
 export function isOverdue(
   due: number,

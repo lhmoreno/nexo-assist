@@ -132,6 +132,16 @@ export function nextQuestion(
   opts: { skipOs?: boolean } = {},
 ): Question | null {
   const critical = f.affected === "empresa" || f.affected === "equipe";
+  // Pedido (REQ): não se pergunta quem é afetado (é quem pede) nem SO ou o que já tentou;
+  // só a urgência, se a pessoa ainda não disse nada sobre prazo.
+  if (f.type === "REQ") {
+    if (critical || f.urgency || f.deadline) return null;
+    return {
+      kind: "urgency",
+      text: "Qual a urgência para você?",
+      options: URGENCY_OPTIONS,
+    };
+  }
   if (!f.affected)
     return {
       kind: "affected",

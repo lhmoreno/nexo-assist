@@ -458,6 +458,10 @@ function Trace({ raw }: { raw: string | null }) {
     error: "Erro",
   };
   const cond = (label: string, v: string) => (v ? [[label, v]] : []);
+  const check = (t.articleCheck ?? null) as {
+    reason: string;
+    candidates: { title: string; score: number }[];
+  } | null;
   const llm = t.llm as
     | {
         calls: number;
@@ -485,7 +489,14 @@ function Trace({ raw }: { raw: string | null }) {
     ],
     ["Ferramentas", ((t.tools as string[]) || []).join(", ") || "Nenhuma"],
     ["Resultados", ((t.results as string[]) || []).join("; ") || "Nenhum"],
+    [
+      "Artigo da central de ajuda",
+      check
+        ? `${check.reason}${check.candidates.length ? ` Candidatos: ${check.candidates.map((c) => `${c.title} (${c.score})`).join("; ")}.` : ""}`
+        : "Não consultada nesta resposta",
+    ],
     ["Regras", ((t.rules as string[]) || []).join("; ") || "Nenhuma"],
+    ["Próxima ação", String(t.next || "—")],
     ["Justificativa", t.reason || "Sem justificativa registrada"],
     [
       "Tempo",

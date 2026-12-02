@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "./db";
 import { articles, conversations, messages, tickets, users } from "./schema";
-import { dueAt } from "./rules";
+import { slaDue } from "./rules";
 import { emptyFacts } from "./facts";
 export { analystTeams } from "./teams";
 
@@ -198,7 +198,7 @@ const TICKETS: T[] = [
   },
 ];
 
-const ARTICLES = [
+export const ARTICLES = [
   [
     "vpn",
     "VPN com erro 809",
@@ -239,14 +239,14 @@ const ARTICLES = [
     "Instalar software aprovado",
     "Abra o portal de softwares e selecione o aplicativo aprovado. Para software novo, abra uma requisição.",
     "software instalar aplicativo",
-    null,
+    '{"request":true}',
   ],
   [
     "monitor",
     "Solicitar monitor",
     "Peça um monitor pelo service desk e informe local de entrega e justificativa.",
     "monitor hardware equipamento",
-    null,
+    '{"request":true}',
   ],
   [
     "mfa",
@@ -316,7 +316,7 @@ export async function seedDatabase() {
         urgency: t.priority === "Crítica" ? "imediata" : "normal",
         priority: t.priority,
         status: t.status,
-        dueAt: dueAt(new Date(created), t.priority).getTime(),
+        dueAt: slaDue(created, days(t.updated), t.priority),
         resolvedAt: t.resolved === undefined ? null : days(t.resolved),
         createdAt: created,
         updatedAt: days(t.updated),

@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { db } from "./db";
 import { conversations, messages, tickets, users } from "./schema";
 import {
-  articleCondition,
   decide,
+  loadArticles,
   TurnCache,
   type DecideContext,
   type Decision,
@@ -45,6 +45,12 @@ import {
 import { ticketService } from "./ticket-client";
 import { say } from "./progress";
 import { queueLabel, routeQueue } from "./teams";
+import {
+  articleCondition,
+  chooseArticle,
+  type Candidate,
+  type Choice,
+} from "./knowledge";
 type Draft = {
   action: "create" | "update" | "reopen";
   type?: "INC" | "REQ";
@@ -61,7 +67,13 @@ type Draft = {
   dueAt?: number;
 };
 type Pending =
-  | { kind: QuestionKind; flow: "create" | "knowledge"; action?: string }
+  | {
+      kind: QuestionKind;
+      flow: "create" | "knowledge";
+      action?: string;
+      /** Artigo já aceito que aguarda a resposta (ex.: o SO). */
+      articleId?: string;
+    }
   | { kind: "addinfo"; ticketId: string }
   | null;
 type Ticket = typeof tickets.$inferSelect;
@@ -352,6 +364,39 @@ type Out = {
   dueAt?: number;
   extra?: Record<string, unknown>;
 };
+/**
+ * Próxima ação que a resposta deixa para a conversa (registrada no trace e
+ * verificada pelos evals): responder, perguntar, mostrar rascunho, transferir...
+ */
+function nextOf(body: string, t: Record<string, unknown>): string {
+  const pending = t.pending as { kind?: string } | null | undefined;
+  if (t.intent === "denied") return "deny";
+  if (/^Encaminhei sua conversa|Atendimento crítico:/.test(body))
+    return "transfer";
+  if (t.intent === "cancel") return "cancelled";
+  if (t.intent === "error") return "error";
+  if (t.draft) return "draft";
+  if (pending?.kind) return `ask:${pending.kind}`;
+  if (t.intent === "edit") return "ask:edit";
+  if (t.intent === "outside") return "redirect";
+  if (t.intent === "list") return t.ticket ? "show-ticket" : "list";
+  if (
+    ["create", "update", "reopen"].includes(String(t.intent)) &&
+    t.ticket &&
+    t.done
+  )
+    return (
+      { create: "created", update: "updated", reopen: "reopened" } as Record<
+        string,
+        string
+      >
+    )[String(t.intent)];
+  if (t.intent === "knowledge")
+    return t.articleId ? "answer" : t.ticket ? "offer" : "answer";
+  if (t.intent === "unclear") return "converse";
+  if (t.intent === "ack") return "ack";
+  return "answer";
+}
 async function emit(
   cId: string,
   body: string,
@@ -360,6 +405,7 @@ async function emit(
 ) {
   await addMessage(cId, "agent", body, {
     ...trace,
+    next: trace.next ?? nextOf(body, trace),
     executionMs: Date.now() - started,
   });
   const [row] = await db
@@ -526,6 +572,8 @@ type Turn = {
   rounds: number;
   /** O legado não respondeu nesta resposta (a checagem de chamados foi pulada). */
   legacyDown?: boolean;
+  /** Artigos com assunto em comum, buscados em código antes do modelo. */
+  candidates?: Candidate[];
 };
 
 async function createFlow(
@@ -716,8 +764,9 @@ async function knowledgeFlow(
   turn: Turn,
   facts: Facts,
   d: Decision | null,
+  /** Resposta a uma pergunta sobre um artigo já aceito: não reavalia a relevância. */
+  accepted?: string,
 ): Promise<Out> {
-  const { cache } = turn;
   const query = facts.problem || turn.text;
   // 1) Já existe chamado sobre isso? (só para relatos de problema, uma vez por conversa)
   if (!facts.checked && (d?.reportsProblem ?? false)) {
@@ -768,32 +817,98 @@ async function knowledgeFlow(
         };
     }
   }
-  // 2) Artigo da central de ajuda, respeitando a condição de validade.
-  const found = await cache.knowledge(query);
-  if (!found.length)
+  // 2) Artigo da central de ajuda: só se TRATAR do assunto (limiar de relevância,
+  //    tipo da mensagem e confirmação do modelo); só então vale a condição de SO.
+  const all = turn.candidates ?? [];
+  let choice: Choice;
+  if (accepted) {
+    const c = all.find((x) => x.article.id === accepted);
+    choice = c
+      ? {
+          chosen: c,
+          reason: `Aceito: "${c.article.title}" (confirmado no turno anterior).`,
+          candidates: [],
+        }
+      : {
+          chosen: null,
+          reason: "Artigo do turno anterior indisponível.",
+          candidates: [],
+        };
+    if (!c) {
+      const [row] = (await loadArticles()).filter((a) => a.id === accepted);
+      if (row)
+        choice = {
+          chosen: {
+            article: row,
+            score: 0,
+            terms: [],
+            titleHit: true,
+            coverage: 0,
+          },
+          reason: `Aceito: "${row.title}" (confirmado no turno anterior).`,
+          candidates: [],
+        };
+    }
+  } else
+    choice = chooseArticle(all, {
+      type: d?.type ?? facts.type,
+      reportsProblem: d?.reportsProblem,
+      pick: d ? d.articleId : undefined,
+    });
+  const check = {
+    articleId: choice.chosen?.article.id ?? null,
+    articleCheck: {
+      accepted: choice.chosen
+        ? { id: choice.chosen.article.id, title: choice.chosen.article.title }
+        : null,
+      reason: choice.reason,
+      candidates: choice.candidates,
+    },
+  };
+  const results = choice.candidates.map((c) => c.title);
+  if (!choice.chosen) {
+    // Sem artigo aplicável: incidente ou pedido vai direto para coleta de dados e rascunho.
+    const wantsTicket = !!(d?.reportsProblem || d?.type || facts.type);
+    if (wantsTicket) {
+      const out = await createFlow(
+        turn,
+        facts,
+        facts.type === "REQ" || d?.type === "REQ"
+          ? undefined
+          : "Não encontrei na central de ajuda um artigo que trate disso, então vou abrir um chamado.",
+      );
+      return {
+        ...out,
+        results,
+        extra: { ...out.extra, ...check },
+        rules: ["Sem artigo aplicável: abertura de chamado", ...out.rules],
+      };
+    }
     return {
       intent: "knowledge",
       body:
         d?.answer ||
-        "Não achei um artigo conclusivo na central de ajuda. Posso abrir um chamado ou chamar um analista.",
+        "Não achei um artigo da central de ajuda sobre isso. Posso abrir um chamado ou chamar um analista.",
       quick: ["Abrir chamado", "Falar com um analista"],
       facts,
-      results: [],
-      rules: ["Resposta baseada na central de ajuda"],
-      reason: "Nenhum artigo da central de ajuda cobre o assunto.",
+      results,
+      extra: check,
+      rules: ["Nenhum artigo aplicável"],
+      reason: "Nenhum artigo da central de ajuda trata do assunto.",
     };
-  const art = found[0],
+  }
+  const art = choice.chosen.article,
     cond = articleCondition(art);
-  const results = found.map((x) => x.title);
   if (cond.os?.length) {
     if (!facts.os)
       return {
         intent: "clarify",
         body: `Para o artigo "${art.title}" eu preciso saber: qual sistema operacional você usa? A orientação muda conforme a versão.`,
         quick: ["Windows 10", "Windows 11", "Não sei"],
-        pending: { kind: "os", flow: "knowledge" },
+        pending: { kind: "os", flow: "knowledge", articleId: art.id },
         facts,
         results,
+        extra: check,
         rules: [`Artigo vale só para ${cond.os.join(", ")}`],
         reason:
           "O artigo tem condição de sistema operacional ainda não informada.",
@@ -808,6 +923,7 @@ async function knowledgeFlow(
       return {
         ...out,
         results,
+        extra: { ...out.extra, ...check },
         rules: [`Artigo não se aplica ao ${facts.os}`, ...out.rules],
       };
     }
@@ -819,9 +935,12 @@ async function knowledgeFlow(
   return {
     intent: "knowledge",
     body: `${art.body}${caveat}\n\nFonte: ${art.title}.`,
-    quick: ["Isso resolveu", "Não resolveu, abrir chamado"],
+    quick: cond.request
+      ? ["Abrir chamado", "Isso resolveu"]
+      : ["Isso resolveu", "Não resolveu, abrir chamado"],
     facts,
     results,
+    extra: check,
     rules: ["Resposta baseada na central de ajuda"],
     reason: "Resposta baseada na central de ajuda.",
   };
@@ -1462,7 +1581,7 @@ async function textTurn(
     const facts = mergeFacts(prev, quickAnswer);
     const out =
       pending.flow === "knowledge"
-        ? await knowledgeFlow(turn, facts, null)
+        ? await knowledgeFlow(turn, facts, null, pending.articleId)
         : await createFlow(turn, facts);
     return finish(out);
   }
@@ -1493,6 +1612,10 @@ async function textTurn(
     .map((m) => `${m.sender}: ${m.body}`);
   const editing =
     live && pt.intent === "edit" ? String(pt.editing ?? "") : null;
+  // Busca na central de ajuda em código, antes do modelo: ele só confirma se algum candidato trata do assunto.
+  turn.candidates = await cache.knowledge(
+    [prev.problem, text].filter(Boolean).join(" "),
+  );
   const ctx: DecideContext = {
     facts: prev,
     continuing: !fresh && (!!pending || pt.intent === "clarify"),
@@ -1500,6 +1623,7 @@ async function textTurn(
     thread,
     otherNames: others.map((u) => u.name.split(" ")[0]),
     editing,
+    candidates: turn.candidates,
   };
   const {
     decision: d,

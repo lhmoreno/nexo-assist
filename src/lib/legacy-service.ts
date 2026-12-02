@@ -198,7 +198,8 @@ export const legacyService = {
       if (!current) throw new TicketError("Chamado não encontrado.");
       await db
         .update(tickets)
-        .set({ status: "Aguardando analista", updatedAt: Date.now() })
+        // Só muda o status: transferir não conta como atualização e não reinicia o prazo.
+        .set({ status: "Aguardando analista" })
         .where(eq(tickets.id, id));
       return current;
     }),

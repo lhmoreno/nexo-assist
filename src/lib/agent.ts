@@ -1,11 +1,17 @@
 import { Agent } from "@mastra/core/agent";
-import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { db } from "./db";
 import { articles } from "./schema";
 import { ticketService } from "./ticket-client";
+import {
+  chooseArticle,
+  rankArticles,
+  type Article,
+  type Candidate,
+} from "./knowledge";
 import { normalize, type Impact, type Urgency } from "./rules";
 import { cleanTitle } from "./intake";
+import { articleCondition } from "./knowledge";
 import { say } from "./progress";
 import { emptyFacts, type Facts } from "./facts";
 
@@ -46,6 +52,11 @@ const intentSchema = z.object({
   aboutOtherPerson: z.boolean(),
   /** A mensagem relata um problema/falha (e não só uma dúvida informativa). */
   reportsProblem: z.boolean(),
+  /**
+   * Entre os artigos candidatos do contexto, o id do que TRATA do problema
+   * relatado; null se nenhum trata (não force um artigo parecido).
+   */
+  articleId: z.string().nullable(),
   /** Há um rascunho em edição e a mensagem é de outro assunto (não é correção dele). */
   topicChange: z.boolean(),
 });
@@ -62,6 +73,8 @@ export type DecideContext = {
   otherNames: string[];
   /** Rascunho que o funcionário pediu para editar, quando houver. */
   editing?: string | null;
+  /** Artigos da central de ajuda com assunto em comum com a mensagem (busca em código, antes do modelo). */
+  candidates?: Candidate[];
 };
 export type Decision = z.infer<typeof intentSchema>;
 export type LlmUsage = {
@@ -79,27 +92,27 @@ export const emptyContext = (): DecideContext => ({
   editing: null,
 });
 
-export type Article = typeof articles.$inferSelect;
-/** Condição de validade de um artigo, ex.: {"os":["Windows 10"]}. */
-export function articleCondition(a: Article): { os?: string[] } {
-  try {
-    return a.condition ? JSON.parse(a.condition) : {};
-  } catch {
-    return {};
-  }
-}
+export type { Article };
 /** Cache por turno: a mesma consulta nunca roda duas vezes na mesma resposta. */
 export class TurnCache {
-  private kb: Promise<Article[]> | null = null;
+  private kb: Promise<Candidate[]> | null = null;
   private tickets: ReturnType<typeof ticketService.list> | null = null;
   readonly used: string[] = [];
-  /** A central de ajuda é consultada uma única vez por resposta, não importa quem peça. */
+  /**
+   * Busca na central de ajuda, uma vez por resposta e em código (sem ferramenta do
+   * modelo: cada ida e volta do modelo custava segundos). Só conta como consulta
+   * (e só aparece no progresso) se algum artigo tiver assunto em comum.
+   */
   knowledge(query: string) {
-    if (!this.kb) {
-      say("Buscando na central de ajuda…");
-      this.used.push("searchKnowledge");
-      this.kb = searchKnowledge(query);
-    }
+    if (!this.kb)
+      this.kb = loadArticles().then((all) => {
+        const found = rankArticles(query, all);
+        if (found.length) {
+          say("Conferindo a central de ajuda…");
+          this.used.push("searchKnowledge");
+        }
+        return found;
+      });
     return this.kb;
   }
   list(ownerId: string) {
@@ -114,22 +127,15 @@ export class TurnCache {
     return this.tickets !== null;
   }
 }
-export async function searchKnowledge(query: string) {
-  const q = new Set(normalize(query).split(" "));
-  return (await db.select().from(articles))
-    .map((a) => ({
-      article: a,
-      score: [...q].filter((x) =>
-        normalize(a.title + " " + a.keywords).includes(x),
-      ).length,
-    }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 3)
-    .map((x) => x.article);
-}
+export const loadArticles = () => db.select().from(articles);
 export const DEFAULT_MODEL = "openai/gpt-6-luna";
-const makeAgent = (ownerId: string, cache: TurnCache) =>
+/**
+ * O agente não usa ferramentas: a consulta à central de ajuda e aos chamados é
+ * feita em código (ver TurnCache e conversation.ts) e os artigos candidatos
+ * chegam no contexto. Cada ferramenta chamada pelo modelo era mais uma ida e
+ * volta (uma resposta simples chegou a levar 8,8 s e 2 chamadas).
+ */
+const makeAgent = (ownerId: string) =>
   new Agent({
     id: "nexo-assist",
     name: "Nexo Assist",
@@ -140,62 +146,22 @@ USE O CONTEXTO. Você recebe "Fatos já informados" e o histórico. Considere-os
 
 Intenção:
 - Saudações, agradecimentos e conversa social ("oi", "tudo bem?", "obrigado") NÃO são ambíguas: intent "unclear", confiança 0,9, sem transferir; em answer, cumprimente de volta e convide a descrever o problema de TI. Confiança baixa só para mensagens realmente incompreensíveis ou contraditórias.
-- "knowledge": dúvida ou problema comum que um artigo da central de ajuda pode resolver (primeira mensagem sobre o assunto). Se a mensagem anterior foi um artigo e o usuário diz que não resolveu, informa o sistema operacional, cita compromisso/prazo ou impedimento, a intenção agora é "create", nunca repetir o artigo.
-- "create": quer abrir chamado ou relata problema que não resolve sozinho. Reúna o relato de TODO o histórico recente, não só da última mensagem.
+- "knowledge": dúvida ou problema comum que um artigo da central de ajuda TRATA de fato. Só use se algum candidato listado em "Artigos candidatos" trata do assunto; em articleId devolva o id desse artigo, ou null se nenhum trata. Ter uma palavra em comum NÃO basta: um artigo sobre VPN não trata de Outlook, e "Redefinir senha" não trata de pedido de acesso a uma ferramenta. Se a mensagem anterior foi um artigo e o usuário diz que não resolveu, informa o SO, cita compromisso/prazo ou impedimento, a intenção agora é "create", nunca repetir o artigo.
+- "create": quer abrir chamado, relata problema sem artigo aplicável, ou PEDE algo (acesso a uma ferramenta, equipamento, software, licença): pedido é type REQ e vai para chamado, a menos que um candidato marcado [pedido] trate exatamente desse pedido (ex.: instalar software aprovado, solicitar monitor). Reúna o relato de TODO o histórico recente, não só da última mensagem.
 - "list": consulta de status/lista dos próprios chamados. "update": acrescentar informação a um chamado. "reopen": reabrir chamado resolvido. "transfer": pede analista/humano.
 - Pergunta sobre chamado de outra pessoa (nome ou número que não é do usuário): aboutOtherPerson=true.
-- reportsProblem=true quando a mensagem relata algo quebrado ou falhando; false para dúvidas informativas (horário, como solicitar algo).
-- Use searchKnowledge no máximo uma vez, só para dúvidas ou problemas comuns. Use listTickets apenas quando a pergunta envolve os chamados do usuário. Não chame ferramentas para saudações, fora de escopo, pedido de analista ou respostas curtas a perguntas.
+- reportsProblem=true quando a mensagem relata algo quebrado ou falhando; false para dúvidas informativas (horário, como solicitar algo) e para pedidos.
 
 Campos:
-- type: INC para falha/incidente, REQ para pedido de algo novo.
-- title: curto e objetivo, até 60 caracteres, no formato "Problema — detalhe" (ex.: "VPN não conecta no notebook — erro 809"). Nunca copie a frase do usuário nem use prefixos como "Abrir chamado".
+- type: INC para falha/incidente, REQ para pedido de algo novo (acesso, equipamento, software, licença, conta).
+- category: Acesso (contas, senhas, permissões, ferramentas), Rede e VPN, Hardware, Software, E-mail ou Outros (o que não couber nas demais).
+- title: curto e objetivo, até 60 caracteres, no formato "Problema — detalhe" (ex.: "VPN não conecta no notebook — erro 809"; pedido: "Acesso ao Figma — projeto novo"). Nunca copie a frase do usuário nem use prefixos como "Abrir chamado".
 - description: o problema em 1 ou 2 frases objetivas, reescritas (não a mensagem crua).
-- since: desde quando acontece ("desde ontem"), senão null. tried: o que a pessoa já tentou. os: sistema operacional informado, senão null. deadline: compromisso ou prazo citado ("entrega hoje"), senão null.
-- impact: SÓ o que a pessoa disse sobre quem é afetado (empresa, equipe, pessoa). Se não disse, null; não presuma. urgency: SÓ o que ela disse (imediata se não consegue trabalhar; hoje se há compromisso hoje; normal/baixa se pode esperar), senão null.
+- since: desde quando acontece ("desde ontem"), senão null. tried: o que a pessoa já tentou. os: sistema operacional informado, senão null. deadline: compromisso ou prazo citado ("entrega hoje", "reunião às 15h"), senão null.
+- impact: SÓ o que a pessoa disse sobre quem é afetado (empresa, equipe, pessoa). Se não disse, null; não presuma. urgency: SÓ o que ela disse (imediata se não consegue trabalhar; hoje se há compromisso hoje; normal se pode esperar um pouco; baixa se disse "sem pressa"), senão null.
 - topicChange: só importa quando há um rascunho em edição. true se a mensagem trata de OUTRO assunto; false se corrige ou complementa o rascunho (título, afetados, urgência, SO, prazo, descrição).
 - Perguntas de esclarecimento, prioridade e prazo NÃO são sua tarefa: o backend decide.`,
-    tools: {
-      searchKnowledge: createTool({
-        id: "search-knowledge",
-        description: "Busca artigos reais da central de ajuda de TI.",
-        inputSchema: z.object({ query: z.string() }),
-        outputSchema: z.array(
-          z.object({
-            title: z.string(),
-            body: z.string(),
-            appliesTo: z.string().nullable(),
-          }),
-        ),
-        execute: async ({ query }) =>
-          (await cache.knowledge(query)).map((a) => ({
-            title: a.title,
-            body: a.body,
-            appliesTo: a.condition,
-          })),
-      }),
-      listTickets: createTool({
-        id: "list-tickets",
-        description:
-          "Lista somente os chamados do funcionário autenticado, inclusive prazo e status.",
-        inputSchema: z.object({}),
-        outputSchema: z.array(
-          z.object({
-            id: z.string(),
-            title: z.string(),
-            status: z.string(),
-            dueAt: z.number(),
-          }),
-        ),
-        execute: async () =>
-          (await cache.list(ownerId)).map((t) => ({
-            id: t.id,
-            title: t.title,
-            status: t.status,
-            dueAt: t.dueAt,
-          })),
-      }),
-    },
+    tools: {},
   });
 const clip = (s: string, n = 280) => (s.length > n ? s.slice(0, n) + "…" : s);
 export async function decide(
@@ -221,8 +187,14 @@ export async function decide(
   if (!process.env.OPENAI_API_KEY)
     throw new Error("Configure OPENAI_API_KEY ou ative DEMO_MODE=true.");
   const known = JSON.stringify(ctx.facts);
-  const result = await makeAgent(ownerId, cache).generate(
-    `Fatos já informados nesta conversa (JSON): ${known}\n\nHistórico recente:\n${history
+  const cands = (ctx.candidates ?? [])
+    .map((c) => {
+      const cond = articleCondition(c.article);
+      return `- ${c.article.id}: ${c.article.title}${cond.request ? " [pedido]" : ""}${cond.os ? ` [vale só para ${cond.os.join(", ")}]` : ""} — ${c.article.body.slice(0, 110)}`;
+    })
+    .join("\n");
+  const result = await makeAgent(ownerId).generate(
+    `Fatos já informados nesta conversa (JSON): ${known}\n\n${cands ? `Artigos candidatos da central de ajuda (a busca achou assunto em comum; confirme em articleId se algum trata do problema):\n${cands}\n\n` : "Artigos candidatos da central de ajuda: nenhum com assunto em comum.\n\n"}Histórico recente:\n${history
       .slice(-8)
       .map((h) => clip(h))
       .join(
@@ -298,12 +270,23 @@ export async function demoDecision(
   ctx: DecideContext = emptyContext(),
 ): Promise<Decision> {
   const input = rawInput,
-    hasArticle = (await searchKnowledge(rawInput)).length > 0,
     t = normalize(input),
     raw = plain(input),
     id = input.match(/(?:INC|REQ)-\d+/i)?.[0]?.toUpperCase() || null;
   const other = ctx.otherNames.some((n) => raw.includes(plain(n)));
   const reports = PROBLEM.test(raw);
+  // Pedido de algo novo (acesso, licença, equipamento, software): tipo REQ.
+  const isRequest =
+    !reports &&
+    /\b(preciso d[eoa]s?|precisamos d[eoa]s?|quero|queremos|solicit\w+|gostaria de|pedir|pedido|liberar)\b.*\b(acesso|licenca|conta|monitor|mouse|teclado|headset|adaptador|software|programa|aplicativo|figma|ferramenta|caixa|notebook novo|equipamento|usb)/.test(
+      raw,
+    );
+  // Artigo da central de ajuda só se tratar do assunto (limiar + tipo da mensagem).
+  const picked = chooseArticle(ctx.candidates ?? [], {
+    type: isRequest ? "REQ" : reports ? "INC" : null,
+    reportsProblem: reports,
+  });
+  const hasArticle = !!picked.chosen;
   const groupHit = /(equipe|time inteiro|setor|empresa|todos)/.test(raw);
   const baseIntent =
     t.includes("analista") || t.includes("humano") || t.includes("atendente")
@@ -333,7 +316,7 @@ export async function demoDecision(
                   ? "create"
                   : hasArticle
                     ? "knowledge"
-                    : reports
+                    : reports || isRequest
                       ? "create"
                       : "unclear";
   const greeting =
@@ -360,15 +343,17 @@ export async function demoDecision(
       : [input]
   ).join(". ");
   const s = plain(story);
-  const category = /vpn|wifi|rede/.test(s)
+  const category = /vpn|wi-?fi|\brede\b|internet|cabeada/.test(s)
     ? "Rede e VPN"
-    : /senha|acesso/.test(s)
-      ? "Acesso"
-      : /notebook|monitor|computador/.test(s)
-        ? "Hardware"
-        : /email|outlook/.test(s)
-          ? "E-mail"
-          : /software|aplicativo/.test(s)
+    : /e-?mail|outlook|caixa de/.test(s)
+      ? "E-mail"
+      : /senha|acesso|login|permiss|figma|conta\b/.test(s)
+        ? "Acesso"
+        : /notebook|monitor|mouse|teclado|impressora|headset|computador|adaptador|usb/.test(
+              s,
+            )
+          ? "Hardware"
+          : /software|aplicativo|programa|licenc|instal|excel|photoshop/.test(s)
             ? "Software"
             : "Outros";
   // Só o que a pessoa disse nesta mensagem; o resto vem dos fatos já guardados.
@@ -385,15 +370,17 @@ export async function demoDecision(
           ? "pessoa"
           : null;
   const urgency: Urgency | null =
-    /(nao consigo trabalhar|parado|sem acesso|impedid|nao consigo acessar)/.test(
-      raw,
-    )
-      ? "imediata"
-      : /\bhoje\b|entrega|urgente|reuniao|apresentacao/.test(raw)
-        ? "hoje"
-        : /(sem pressa|posso esperar|nao e urgente)/.test(raw)
-          ? "normal"
-          : null;
+    /(sem pressa|sem urgencia|nao e urgente|nao tem urgencia)/.test(raw)
+      ? "baixa"
+      : /(nao consigo trabalhar|parado|sem acesso|impedid|nao consigo acessar)/.test(
+            raw,
+          )
+        ? "imediata"
+        : /\bhoje\b|entrega|urgente|reuniao|apresentacao/.test(raw)
+          ? "hoje"
+          : /(posso esperar)/.test(raw)
+            ? "normal"
+            : null;
   const os = osFrom(input);
   const titleOverride = input
     .match(/t[ií]tulo\s*(?:para|:|=)\s*["“]?([^"”\n]+?)["”]?\s*$/i)?.[1]
@@ -433,7 +420,8 @@ export async function demoDecision(
     : "";
   return {
     intent,
-    type: intent === "create" ? "INC" : null,
+    type: intent === "create" ? (isRequest ? "REQ" : "INC") : null,
+    articleId: picked.chosen?.article.id ?? null,
     category,
     impact,
     urgency,
