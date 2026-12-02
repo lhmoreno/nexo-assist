@@ -3,7 +3,7 @@ import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { db } from "./db";
 import { articles } from "./schema";
-import { ticketService } from "./tickets";
+import { ticketService } from "./ticket-client";
 import { normalize, type Impact, type Urgency } from "./rules";
 import { cleanTitle } from "./intake";
 import { emptyFacts, type Facts } from "./facts";

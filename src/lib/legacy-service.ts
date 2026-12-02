@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "./db";
 import { ticketOperations, tickets } from "./schema";
+import { LegacyUnavailable, TicketError } from "./ticket-types";
 import {
   canReopen,
   dueAt,
@@ -9,40 +10,18 @@ import {
   type Impact,
   type Urgency,
 } from "./rules";
-export class LegacyUnavailable extends Error {
-  constructor() {
-    super(
-      "O serviço de chamados está temporariamente indisponível. Tente novamente.",
-    );
-  }
-}
-export class TicketError extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function attempt<T>(operation: () => Promise<T>): Promise<T> {
+/**
+ * Sistema legado simulado: de vez em quando fica indisponível por alguns
+ * segundos e responde devagar. A simulação mora aqui, no serviço; quem o chama
+ * (ticket-client.ts) é que lida com timeout, retry e backoff.
+ */
+async function legacy<T>(operation: () => Promise<T>): Promise<T> {
   const delay = Number(process.env.LEGACY_DELAY_MS || 0);
-  if (delay > 3000) throw new LegacyUnavailable();
   if (delay) await sleep(delay);
   if (Math.random() < Number(process.env.LEGACY_FAILURE_RATE || 0))
     throw new LegacyUnavailable();
   return operation();
-}
-/**
- * O legado simulado oscila por alguns segundos. Falhas de indisponibilidade
- * (ocorrem antes de qualquer escrita) são repetidas com backoff exponencial;
- * erros de negócio (TicketError) nunca são repetidos. Criação é idempotente
- * pela chave da operação, então uma nova tentativa não duplica chamado.
- */
-export async function legacy<T>(operation: () => Promise<T>): Promise<T> {
-  const retries = Number(process.env.LEGACY_RETRIES ?? 3),
-    base = Number(process.env.LEGACY_BACKOFF_MS ?? 250);
-  for (let n = 0; ; n++) {
-    try {
-      return await attempt(operation);
-    } catch (e) {
-      if (!(e instanceof LegacyUnavailable) || n >= retries) throw e;
-      await sleep(base * 2 ** n);
-    }
-  }
 }
 type Level = "Crítica" | "Alta" | "Média" | "Baixa";
 const byId = (ownerId: string, id: string) =>
@@ -56,7 +35,26 @@ const withNote = (
   updatedAt: now,
   dueAt: dueAt(new Date(now), current.priority as Level).getTime(),
 });
-export const ticketService = {
+/** Uma nova tentativa da mesma operação (mesma chave) não repete o efeito. */
+async function replayed(ownerId: string, id: string, opKey?: string) {
+  if (!opKey) return null;
+  const [prior] = await db
+    .select()
+    .from(ticketOperations)
+    .where(eq(ticketOperations.key, opKey));
+  if (!prior) return null;
+  if (prior.ownerId !== ownerId)
+    throw new TicketError("Operação não autorizada.");
+  return (await db.select().from(tickets).where(eq(tickets.id, id)))[0] ?? null;
+}
+async function remember(ownerId: string, id: string, opKey?: string) {
+  if (opKey)
+    await db
+      .insert(ticketOperations)
+      .values({ key: opKey, ownerId, ticketId: id, duplicate: false })
+      .onConflictDoNothing();
+}
+export const legacyService = {
   list: (ownerId: string) =>
     legacy(() => db.select().from(tickets).where(eq(tickets.ownerId, ownerId))),
   get: (ownerId: string, id: string) =>
@@ -149,8 +147,10 @@ export const ticketService = {
       }),
     );
   },
-  update: (ownerId: string, id: string, note: string) =>
+  update: (ownerId: string, id: string, note: string, opKey?: string) =>
     legacy(async () => {
+      const replay = await replayed(ownerId, id, opKey);
+      if (replay) return replay;
       const [current] = await db
         .select()
         .from(tickets)
@@ -162,10 +162,13 @@ export const ticketService = {
         .update(tickets)
         .set(withNote(current, note, Date.now()))
         .where(eq(tickets.id, id));
+      await remember(ownerId, id, opKey);
       return (await db.select().from(tickets).where(eq(tickets.id, id)))[0]!;
     }),
-  reopen: (ownerId: string, id: string) =>
+  reopen: (ownerId: string, id: string, opKey?: string) =>
     legacy(async () => {
+      const replay = await replayed(ownerId, id, opKey);
+      if (replay) return replay;
       const [current] = await db
         .select()
         .from(tickets)
@@ -183,6 +186,7 @@ export const ticketService = {
           dueAt: dueAt(new Date(now), current.priority as Level).getTime(),
         })
         .where(eq(tickets.id, id));
+      await remember(ownerId, id, opKey);
       return (await db.select().from(tickets).where(eq(tickets.id, id)))[0]!;
     }),
   transfer: (ownerId: string, id: string) =>

@@ -41,7 +41,7 @@ import {
   type Facts,
   type QuestionKind,
 } from "./facts";
-import { ticketService } from "./tickets";
+import { ticketService } from "./ticket-client";
 type Draft = {
   action: "create" | "update" | "reopen";
   type?: "INC" | "REQ";

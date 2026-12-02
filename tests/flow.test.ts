@@ -7,7 +7,7 @@ process.env.DEMO_MODE = "true";
 process.env.LEGACY_BACKOFF_MS = "5";
 let db: typeof import("../src/lib/db").db;
 let schema: typeof import("../src/lib/schema");
-let ticketService: typeof import("../src/lib/tickets").ticketService;
+let ticketService: typeof import("../src/lib/ticket-client").ticketService;
 let handleChat: typeof import("../src/lib/conversation").handleChat;
 let conversationState: typeof import("../src/lib/conversation").conversationState;
 const user = "test-employee",
@@ -15,7 +15,9 @@ const user = "test-employee",
 beforeAll(async () => {
   ({ db } = await import("../src/lib/db"));
   schema = await import("../src/lib/schema");
-  ({ ticketService } = await import("../src/lib/tickets"));
+  const client = await import("../src/lib/ticket-client");
+  client.setLegacyTransport((await import("../evals/inproc")).inProcess);
+  ({ ticketService } = client);
   ({ handleChat, conversationState } = await import("../src/lib/conversation"));
   for (const id of [user, other])
     await db

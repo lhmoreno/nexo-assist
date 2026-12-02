@@ -57,7 +57,7 @@ export type World = {
   reset: () => Promise<void>;
   db: typeof import("../src/lib/db").db;
   schema: typeof import("../src/lib/schema");
-  tickets: typeof import("../src/lib/tickets").ticketService;
+  tickets: typeof import("../src/lib/ticket-client").ticketService;
   chat: typeof import("../src/lib/conversation").handleChat;
   eq: typeof import("drizzle-orm").eq;
   demo: boolean;
@@ -80,6 +80,8 @@ export async function createWorld(demo: boolean): Promise<World> {
   const { seedDatabase } = await import("../src/lib/seed-data");
   await seedDatabase();
   const { eq } = await import("drizzle-orm");
+  const client = await import("../src/lib/ticket-client");
+  client.setLegacyTransport((await import("./inproc")).inProcess);
   const reset = async () => {
     // Estado limpo e idêntico ao seed para cada cenário.
     for (const t of [
@@ -98,7 +100,7 @@ export async function createWorld(demo: boolean): Promise<World> {
     eq,
     demo,
     dbFile,
-    tickets: (await import("../src/lib/tickets")).ticketService,
+    tickets: (await import("../src/lib/ticket-client")).ticketService,
     chat: (await import("../src/lib/conversation")).handleChat,
     cleanup: () => {
       for (const ext of ["", "-wal", "-shm"])
