@@ -43,6 +43,7 @@ import {
   type QuestionKind,
 } from "./facts";
 import { ticketService } from "./ticket-client";
+import { queueLabel, routeQueue } from "./teams";
 type Draft = {
   action: "create" | "update" | "reopen";
   type?: "INC" | "REQ";
@@ -74,6 +75,9 @@ const parse = (raw: string | null): Record<string, unknown> => {
   }
 };
 export const isHandoff = (raw: string | null) => parse(raw).kind === "handoff";
+/** Relógio estritamente crescente: duas mensagens nunca empatam e a ordem do chat é estável. */
+let lastStamp = 0;
+const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 1));
 export async function addMessage(
   conversationId: string,
   sender: "employee" | "agent" | "analyst" | "system",
@@ -86,7 +90,7 @@ export async function addMessage(
     sender,
     body,
     trace: trace ? JSON.stringify(trace) : null,
-    createdAt: Date.now(),
+    createdAt: stamp(),
   });
 }
 export async function getConversation(userId: string) {
@@ -202,7 +206,7 @@ async function lastAgentTrace(conversationId: string) {
 async function transfer(
   id: string,
   reason: string,
-  o: { facts?: Facts; ticket?: Ticket } = {},
+  o: { facts?: Facts; ticket?: Ticket; confidence?: number } = {},
 ) {
   const [owner] = await db
     .select()
@@ -257,27 +261,37 @@ async function transfer(
         ? "Crítica"
         : null);
   const due = handoffDueAt(priority).getTime();
-  // Resumo em linguagem natural: o que a pessoa relatou, o que já foi feito, por que chegou aqui.
+  const previousTransfers = asc.filter(
+    (m) => m.sender === "system" && parse(m.trace).kind === "handoff",
+  ).length;
+  const { queue, why } = routeQueue({
+    priority,
+    overdue: !!t && isOverdue(t.dueAt, t.status),
+    previousTransfers,
+    confidence: o.confidence,
+  });
   const who = person?.name ?? "O funcionário";
+  const group =
+    f.affected === "empresa"
+      ? "toda a empresa"
+      : f.affected === "equipe"
+        ? "a equipe"
+        : null;
+  // Uma frase com o contexto da transferência; os detalhes ficam nos campos abaixo.
   const narrative =
-    f.summary ||
-    [
-      problem
-        ? `${who} relata: ${problem.replace(/[.\s]+$/, "")}.`
-        : `${who} ainda não descreveu um problema de TI.`,
-      f.since ? `Começou ${f.since.replace(/^desde\s+/i, "desde ")}.` : "",
-      affected ? `Afetados: ${affected.toLowerCase()}.` : "",
-      os ? `Sistema: ${os}.` : "",
-      tried && !/nada informado/i.test(tried) ? `Já tentou: ${tried}.` : "",
-      t ? `Chamado relacionado: ${t.id} (${t.status}).` : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+    priority === "Crítica"
+      ? `${who} abriu um chamado crítico${group ? `: a queda afeta ${group}` : ""}.`
+      : t && isOverdue(t.dueAt, t.status)
+        ? `${who} quer notícias do ${t.id}, vencido há ${humanElapsed(Date.now() - t.dueAt)}.`
+        : o.confidence != null && o.confidence < 0.55
+          ? `${who} fez um pedido que o agente não conseguiu classificar com segurança.`
+          : `${who} pediu para falar com um analista${t ? ` sobre o ${t.id}` : ""}.`;
   const line = (label: string, text?: string | null) =>
     text ? `${label}: ${text}` : null;
   const text = [
     "Resumo para o analista",
     line("Resumo", narrative),
+    line("Fila", `${queueLabel[queue]} · ${why}`),
     line("Motivo da transferência", reason),
     t
       ? `Chamado: ${t.id} · ${t.title} (${t.status}, prazo ${formatDue(t.dueAt)})`
@@ -287,6 +301,8 @@ async function transfer(
       problem || "o funcionário ainda não descreveu um problema",
     ),
     line("Prioridade", priority),
+    line("Afetados", affected),
+    line("Sistema operacional", os),
     line("Já tentado", tried && !/nada informado/i.test(tried) ? tried : null),
     line("Contato com o funcionário até", formatClock(due)),
   ]
@@ -295,15 +311,18 @@ async function transfer(
   await addMessage(id, "system", text, {
     kind: "handoff",
     reason,
+    queue,
+    queueWhy: why,
     ticketId: t?.id ?? null,
     priority,
+    confidence: o.confidence ?? null,
     dueAt: due,
   });
   await db
     .update(conversations)
     .set({ status: "waiting", draft: null, updatedAt: Date.now() })
     .where(eq(conversations.id, id));
-  return `Encaminhei sua conversa para um analista. Motivo: ${reason}. Um analista fala com você até ${formatClock(due)}. O agente fica pausado até o atendimento ser devolvido.`;
+  return `Encaminhei sua conversa para o ${queueLabel[queue]}. Motivo: ${reason}. Um analista fala com você até ${formatClock(due)}. O agente fica pausado até o atendimento ser devolvido.`;
 }
 type Out = {
   intent: string;
@@ -1024,7 +1043,7 @@ async function finishDraft(
           ticket: result.ticket,
           facts: prevFacts,
         });
-        body += ` Atendimento crítico: um analista foi acionado. ${moved.split(". ").slice(1).join(". ")}`;
+        body += ` Atendimento crítico: ${moved.replace(/^Encaminhei sua conversa/, "encaminhei sua conversa").replace(/ Motivo: [^.]+\./, "")}`;
       }
     } else if (draft.action === "update") {
       const t = await ticketService.update(
@@ -1558,6 +1577,7 @@ async function textTurn(
   if (intent === "unclear" && d.confidence < 0.55) {
     const body = await transfer(c.id, "classificação com baixa confiança", {
       facts,
+      confidence: d.confidence,
     });
     return finish(
       {

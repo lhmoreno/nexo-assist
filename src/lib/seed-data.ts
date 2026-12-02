@@ -350,19 +350,20 @@ export async function seedDatabase() {
         },
         {
           sender: "agent",
-          body: "Encaminhei sua conversa para um analista. Motivo: solicitação do funcionário. Um analista fala com você em até 2 h úteis.",
+          body: "Encaminhei sua conversa para o Suporte N1. Motivo: solicitação do funcionário. Um analista fala com você em até 2 h úteis.",
           ago: 2,
           trace: agentTrace("transfer", { done: true }),
         },
         handoff(
           "solicitação do funcionário",
           [
-            "Resumo: Carla Souza precisa de acesso ao SAP ainda hoje. Ainda não há chamado aberto.",
+            "Resumo: Carla Souza pediu para falar com um analista.",
+            "Fila: Suporte N1 · atendimento padrão",
             "Motivo da transferência: solicitação do funcionário",
             "Chamado: nenhum associado a esta conversa",
             "Problema: Acesso ao SAP necessário hoje",
           ],
-          { priority: "Alta" },
+          { priority: "Alta", queue: "N1", queueWhy: "atendimento padrão" },
         ),
       ],
     },
@@ -378,21 +379,28 @@ export async function seedDatabase() {
         },
         {
           sender: "agent",
-          body: "Encaminhei sua conversa para um analista. Motivo: classificação com baixa confiança. Um analista fala com você em até 2 h úteis.",
+          body: "Encaminhei sua conversa para o Suporte N2. Motivo: classificação com baixa confiança. Um analista fala com você em até 2 h úteis.",
           ago: 4,
           trace: agentTrace("unclear", { confidence: 0.41, done: true }),
         },
         handoff(
           "classificação com baixa confiança (41%)",
           [
-            "Resumo: Bruno Lima relata que a VPN continua com erro 809 mesmo após reinstalar o cliente. Há o chamado INC-20880 aberto.",
+            "Resumo: Bruno Lima fez um pedido que o agente não conseguiu classificar com segurança.",
+            "Fila: Suporte N2 · baixa confiança do agente",
             "Motivo da transferência: classificação com baixa confiança (41%)",
             "Chamado: INC-20880 · VPN não conecta — erro 809 (Aberto)",
             "Problema: VPN com erro 809 persistente",
             "Prioridade: Alta",
             "Já tentado: reinstalou o cliente de VPN",
           ],
-          { ticketId: "INC-20880", priority: "Alta", confidence: 0.41 },
+          {
+            ticketId: "INC-20880",
+            priority: "Alta",
+            confidence: 0.41,
+            queue: "N2",
+            queueWhy: "baixa confiança do agente",
+          },
           60,
         ),
       ],
@@ -421,7 +429,7 @@ export async function seedDatabase() {
         },
         {
           sender: "system",
-          body: "João Martins assumiu o atendimento.",
+          body: "João Martins assumiu · agent pausado",
           ago: 10,
         },
         {
@@ -444,7 +452,7 @@ export async function seedDatabase() {
         },
         {
           sender: "agent",
-          body: "Isso afeta a equipe e é crítico: abri o chamado INC-20519 com prioridade Crítica e prazo em 1 h. Atendimento crítico: um analista foi acionado e fala com você em até 15 min.",
+          body: "Isso afeta a equipe e é crítico: abri o chamado INC-20519 com prioridade Crítica e prazo em 1 h. Atendimento crítico: encaminhei sua conversa para o Suporte N2; um analista fala com você em até 15 min.",
           ago: 3,
           trace: agentTrace("create", {
             ticket: { id: "INC-20519" },
@@ -456,13 +464,19 @@ export async function seedDatabase() {
         handoff(
           "chamado crítico",
           [
-            "Resumo: Elisa Prado relata que a equipe inteira ficou sem acesso à rede. Chamado crítico INC-20519 aberto e analista acionado.",
+            "Resumo: Elisa Prado abriu um chamado crítico: a queda afeta a equipe.",
+            "Fila: Suporte N2 · chamado crítico",
             "Motivo da transferência: chamado crítico",
             "Chamado: INC-20519 · Sem acesso à rede — equipe afetada (Aguardando analista)",
             "Problema: A equipe inteira ficou sem acesso à rede",
             "Prioridade: Crítica",
           ],
-          { ticketId: "INC-20519", priority: "Crítica" },
+          {
+            ticketId: "INC-20519",
+            priority: "Crítica",
+            queue: "N2",
+            queueWhy: "chamado crítico",
+          },
           12,
         ),
       ],

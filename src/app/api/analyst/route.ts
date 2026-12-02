@@ -78,13 +78,20 @@ export async function GET(req: Request) {
               ticketId: handoff.ticketId ?? null,
               dueAt: handoff.dueAt ?? null,
               confidence: handoff.confidence ?? null,
+              queue: handoff.queue ?? null,
             }
           : null,
+        // Recente = mexeu na conversa nos últimos 15 minutos (aproximação de "online").
+        online: c.status !== "closed" && Date.now() - c.updatedAt < 15 * 60000,
       };
     });
     if (!id)
       return NextResponse.json(
-        { conversations: list, viewer: analyst.id },
+        {
+          conversations: list,
+          viewer: analyst.id,
+          team: analystTeams[analyst.id] ?? null,
+        },
         noStore,
       );
     const c = list.find((x) => x.id === id);
@@ -93,6 +100,7 @@ export async function GET(req: Request) {
     return NextResponse.json(
       {
         viewer: analyst.id,
+        team: analystTeams[analyst.id] ?? null,
         conversations: list,
         conversation: c,
         // O nome de quem escreveu vai junto: funcionário, agente ou analista com a equipe.
@@ -149,12 +157,10 @@ export async function POST(req: Request) {
         .set({ status: "analyst", analystId: u.id, updatedAt: Date.now() })
         .where(eq(conversations.id, c.id))
         .run();
-      await addMessage(
-        c.id,
-        "system",
-        `${u.name} assumiu o atendimento. Agente pausado.`,
-        { kind: "assumed", analystId: u.id },
-      );
+      await addMessage(c.id, "system", `${u.name} assumiu · agent pausado`, {
+        kind: "assumed",
+        analystId: u.id,
+      });
     } else {
       if (c.status !== "analyst" || c.analystId !== u.id)
         throw new Error("Assuma a conversa para continuar.");

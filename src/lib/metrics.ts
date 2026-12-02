@@ -53,7 +53,7 @@ export function aggregateMetrics(
         !history.some(
           (m) =>
             m.sender === "analyst" ||
-            (m.sender === "system" && m.body.includes("assumiu o atendimento")),
+            (m.sender === "system" && m.body.includes("assumiu")),
         )
       )
         finishedWithoutQueue++;
